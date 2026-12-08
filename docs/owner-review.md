@@ -22,6 +22,18 @@ This file is where the coordinator agent works with the owner asynchronously. It
 
 ## Decisions made (review when convenient)
 
+- **2026-12-08: milestone 2 templates: `native` and `compose` (you delegated the design calls).**
+  - **`native`:** runs the repo's own deploy script from a fresh git checkout. The script owns activation, restarts, health and self-rollback; the agent never keeps a second `current` symlink.
+    - `rollback:` is optional and should be left out when the script already rolls itself back. Otherwise a failed deploy would step back twice.
+    - Secrets are optional: with no `env`, Infisical isn't contacted.
+    - PATH defaults to the login shell's.
+  - **`compose`:** a third template for repos that ship their own Compose file (multi-container stacks, stock images). It is not a mode of `docker`.
+    - `project:` lets a hand-run stack be adopted without duplicating its volumes.
+    - Deploys that bind-mount untracked paths inside the per-deploy checkout are refused, because that data would be lost on the next deploy.
+  - **One device-side allowlist** (`hl agent allow`) gates both `native` and `compose`, since both have host-level power. `docker` stays unrestricted (named volumes only). The old `agent.native.allow` key is migrated automatically.
+  - **Scheduled jobs:** homelab-ci has no scheduler. A native repo's deploy script installs its own timed launchd/systemd units, pointing at its `current` release. A compose repo runs a small cron container. A `schedule:` field waits until something needs it.
+  - **Not supported yet:** a repo with both a docker part and a native part (use `native`, with the script running `docker compose` itself), one repo fanned out to several devices, and self-deploying the control plane.
+
 - **2026-12-07: a redeploy of an unchanged sha doesn't restart the container.** `docker compose up -d` recreates it only when the image or the resolved env changes, so a redeploy after editing secrets in Infisical does restart it, but a redeploy with nothing changed is a no-op that still runs the health check. If you want "redeploy" to mean "always restart", it's a one-flag change (`--force-recreate`).
 
 - **2026-12-07: hosted offering deferred, not ruled out.** Milestone 1 runs on a personal GitHub App with tailnet URLs. A possible public instance on its own domain comes after M1, as a separate public GitHub App, since URLs and Apps can be moved later. Before then: a domain/name check, rate limits per installation, a privacy policy, and a shorter or long-polling agent interval for serverless costs.
