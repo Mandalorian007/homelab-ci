@@ -22,6 +22,8 @@ This file is where the coordinator agent works with the owner asynchronously. It
 
 ## Decisions made (review when convenient)
 
+- **2026-12-07: a redeploy of an unchanged sha doesn't restart the container.** `docker compose up -d` recreates it only when the image or the resolved env changes, so a redeploy after editing secrets in Infisical does restart it, but a redeploy with nothing changed is a no-op that still runs the health check. If you want "redeploy" to mean "always restart", it's a one-flag change (`--force-recreate`).
+
 - **2026-12-07: hosted offering deferred, not ruled out.** Milestone 1 runs on a personal GitHub App with tailnet URLs. A possible public instance on its own domain comes after M1, as a separate public GitHub App, since URLs and Apps can be moved later. Before then: a domain/name check, rate limits per installation, a privacy policy, and a shorter or long-polling agent interval for serverless costs.
 
 - **2026-12-07: device labels come from the agent.** Each heartbeat sends the labels from the device's own config, and the server takes them as truth. To change a device's labels, change them on the device.
