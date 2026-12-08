@@ -33,7 +33,7 @@ func (a *app) agentCmd() *cobra.Command {
 	}
 	inf := &cobra.Command{Use: "infisical", Short: "Configure this device's Infisical identity"}
 	inf.AddCommand(a.agentInfisicalLoginCmd())
-	cmd.AddCommand(a.agentEnrollCmd(), a.agentRunCmd(), inf)
+	cmd.AddCommand(a.agentEnrollCmd(), a.agentRunCmd(), inf, a.agentNativeCmd())
 	return cmd
 }
 
@@ -259,7 +259,8 @@ func (a *app) agentRunCmd() *cobra.Command {
 				Log:      log,
 				Executors: map[api.Template]agent.Executor{
 					api.TemplateDocker: &docker.Executor{Runner: runner.Exec{}, Secrets: infisical.NewClient(), Infisical: creds, DataDir: dataDir},
-					api.TemplateNative: native.Executor{},
+					api.TemplateNative: &native.Executor{Runner: runner.Exec{}, Secrets: infisical.NewClient(), Infisical: creds, DataDir: dataDir,
+						Settings: loadNativeSettings},
 				},
 			}
 

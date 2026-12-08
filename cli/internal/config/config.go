@@ -30,6 +30,61 @@ type AgentConfig struct {
 	InstallationID int64            `json:"installationId,omitempty"`
 	AgentToken     string           `json:"agentToken,omitempty"`
 	Infisical      *InfisicalConfig `json:"infisical,omitempty"`
+	Native         *NativeConfig    `json:"native,omitempty"`
+}
+
+// NativeConfig is this device's own settings for the native template. Only
+// the device's owner can change it: the control plane never sends it and
+// can't widen it.
+type NativeConfig struct {
+	// Allow lists the repos that may run native deploys here: "owner/repo",
+	// or "owner/*" for every repo of an owner. Matching ignores case. An
+	// empty list allows nothing.
+	Allow []string `json:"allow,omitempty"`
+	// Path, when set, is the PATH native deploy scripts run with. When
+	// empty, the agent uses the user's login-shell PATH plus common tool
+	// directories (see the native template docs).
+	Path string `json:"path,omitempty"`
+}
+
+// ValidNativeAllowEntry reports whether s is "owner/repo" or "owner/*".
+func ValidNativeAllowEntry(s string) bool {
+	owner, repo, ok := strings.Cut(s, "/")
+	if !ok || !nameRe(owner) {
+		return false
+	}
+	return repo == "*" || nameRe(repo)
+}
+
+// NativeAllowed reports whether allow permits native deploys of repo
+// ("owner/name"). Invalid entries match nothing.
+func NativeAllowed(allow []string, repo string) bool {
+	owner, _, ok := strings.Cut(repo, "/")
+	if !ok {
+		return false
+	}
+	for _, e := range allow {
+		e = strings.TrimSpace(e)
+		if !ValidNativeAllowEntry(e) {
+			continue
+		}
+		if strings.EqualFold(e, repo) || strings.EqualFold(e, owner+"/*") {
+			return true
+		}
+	}
+	return false
+}
+
+func nameRe(s string) bool {
+	if s == "" || s == "." || s == ".." || len(s) > 100 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // InfisicalConfig holds the device's Infisical Universal Auth machine identity.

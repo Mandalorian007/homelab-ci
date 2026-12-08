@@ -45,6 +45,7 @@ This writes `internal/api/gen/client.gen.go` (config in `oapi-codegen.yaml`), wh
 | `internal/infisical` | Universal Auth and secret fetch over HTTP |
 | `internal/agent` | claim loop, heartbeats, log upload, step reporting |
 | `internal/agent/templates/docker` | clone, build, env, up, health, rollback |
-| `internal/agent/templates/native` | stub until milestone 2 |
+| `internal/agent/templates/native` | allowlist check, clone, env, deploy script, health, rollback, prune |
+| `internal/agent/templates/internal/tmpl` | helpers shared by the templates (git fetch, masked command runs) |
 
 Agent state (release dirs, `.env` files, rollback state) lives in `$XDG_DATA_HOME/homelab-ci` (default `~/.local/share/homelab-ci`).

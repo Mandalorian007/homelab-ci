@@ -35,18 +35,20 @@ The default for anything that doesn't need the host.
 
 For services that need tmux, Bluetooth, Keychain or host tools.
 
-1. `git fetch` and check out the commit into a fresh release directory.
-2. Run the repo's `deploy.sh` with the Infisical envs injected.
-3. Health check, then swap the `current` symlink and restart the launchd or systemd unit.
-4. If anything fails, the old release keeps running and the commit goes red.
+0. Refuse unless the repo is on the device's own allowlist (`agent.native.allow`).
+1. `git fetch` the commit into a fresh per-deploy checkout (a real git working tree).
+2. Run the repo's deploy command (`deploy`, default `deploy.sh`) in it, with the Infisical envs, `HOMELAB_*` variables and the login-shell `PATH`.
+3. Optional health check (a URL or a command).
+4. If the script or health check fails, run the repo's `rollback` command if it has one.
 
-### The `deploy.sh` contract (native only)
+### The deploy script contract (native only)
 
-This follows the common release-script pattern: build, smoke-test, swap a `current` symlink, and roll back. A `deploy.sh` must:
-- build and smoke-test inside the release directory
+The script owns activation. It follows the common release-script pattern (build, smoke-test, swap a `current` symlink, restart, roll back), but the script does all of it; the agent keeps no symlink of its own and its checkout is only source. A deploy script must:
+- read the commit from its working directory and install into directories it owns
 - exit non-zero on failure
-- never touch the running version until it passes
-- print the version it deployed
+- print the version it deployed as its last line (optional)
+
+The full contract is in the native template docs.
 
 ### Later: `static`
 
@@ -105,7 +107,7 @@ This is the reason not to use GitHub Actions self-hosted runners: a runner attac
 ## Milestones
 
 1. **Walking skeleton:** GitHub App, queue, one agent on a single device, and the `docker` template. Ship one real service (a Discord bot) end to end, with a green check run. The web app at this stage is the shell, sign-in and the deploy/log page.
-2. **Native:** the `native` template and the `deploy.sh` contract. Move the first host-bound services (tmux, Bluetooth, Keychain).
+2. **Native:** the `native` template and the deploy script contract. Move the first host-bound services (tmux, Bluetooth, Keychain).
 3. **Hardening:** rollback, Infisical masking, agent reconnect and self-update, the `hl` CLI.
 4. **Second device:** a Linux box joins by label, and the remaining Docker-easy services move over.
 

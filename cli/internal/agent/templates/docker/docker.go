@@ -6,10 +6,8 @@ package docker
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +18,7 @@ import (
 
 	"github.com/Mandalorian007/homelab-ci/cli/internal/agent"
 	"github.com/Mandalorian007/homelab-ci/cli/internal/agent/runner"
+	"github.com/Mandalorian007/homelab-ci/cli/internal/agent/templates/internal/tmpl"
 	"github.com/Mandalorian007/homelab-ci/cli/internal/api"
 	"github.com/Mandalorian007/homelab-ci/cli/internal/infisical"
 )
@@ -71,23 +70,18 @@ type names struct {
 	project     string // hl-<owner>-<repo>, also the container name
 }
 
-var (
-	ghNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	shaRe    = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
-	slugRe   = regexp.MustCompile(`[^a-z0-9]+`)
-)
+var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
 func slug(s string) string {
 	return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
 func newNames(dataDir, fullName, sha string) (*names, error) {
-	owner, repo, ok := strings.Cut(fullName, "/")
-	if !ok || !ghNameRe.MatchString(owner) || !ghNameRe.MatchString(repo) ||
-		owner == "." || owner == ".." || repo == "." || repo == ".." {
-		return nil, fmt.Errorf("invalid repo name %q", fullName)
+	owner, repo, err := tmpl.SplitRepo(fullName)
+	if err != nil {
+		return nil, err
 	}
-	if !shaRe.MatchString(sha) {
+	if !tmpl.ValidSha(sha) {
 		return nil, fmt.Errorf("invalid commit sha %q", sha)
 	}
 	n := &names{owner: owner, repo: repo}
@@ -199,121 +193,22 @@ func envRef(src api.EnvSource) (infisical.Ref, error) {
 	return infisical.NewRef(string(src.Provider), src.Path, src.Environment)
 }
 
-// cloneRemote checks the job's cloneUrl: https, no credentials, and a path
-// that is exactly the job's repo, so a bad URL can't send the clone (and
-// the token) somewhere else.
+// cloneRemote checks the job's cloneUrl (see tmpl.Remote).
 func cloneRemote(cloneURL string, n *names) (*url.URL, error) {
-	u, err := url.Parse(cloneURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("invalid clone URL %q", cloneURL)
-	}
-	if want := "/" + n.owner + "/" + n.repo + ".git"; !strings.EqualFold(u.Path, want) {
-		return nil, fmt.Errorf("clone URL %q does not match repo %s/%s", cloneURL, n.owner, n.repo)
-	}
-	return u, nil
+	return tmpl.Remote(cloneURL, n.owner, n.repo)
 }
 
-// run logs and runs one command with masked output. On failure the error
-// carries the command's last stderr line (e.g. git's "fatal: ..."), so the
-// deploy error says why, not just "exit status 128". The agent masks the
-// final error before reporting it.
+// run logs and runs one command with masked output (see tmpl.Run).
 func (e *Executor) run(ctx context.Context, rep agent.Reporter, c runner.Cmd) error {
-	rep.Logf("$ %s", c.String())
-	stdout, stderr := rep.Output(api.StreamStdout), rep.Output(api.StreamStderr)
-	var tail lastLine
-	if c.Stdout == nil {
-		c.Stdout = stdout
-	}
-	if c.Stderr == nil {
-		c.Stderr = io.MultiWriter(stderr, &tail)
-	}
-	err := e.Runner.Run(ctx, c)
-	stdout.Close()
-	stderr.Close()
-	if err != nil {
-		sub := c.Name
-		if len(c.Args) > 0 {
-			sub += " " + c.Args[0]
-		}
-		if line := tail.String(); line != "" {
-			return fmt.Errorf("%s: %w: %s", sub, err, line)
-		}
-		return fmt.Errorf("%s: %w", sub, err)
-	}
-	return nil
+	return tmpl.Run(ctx, e.Runner, rep, c)
 }
 
-// lastLine keeps the last non-empty line written to it, capped in length.
-type lastLine struct {
-	buf  []byte
-	last string
-}
-
-const maxTailLine = 300
-
-func (l *lastLine) Write(p []byte) (int, error) {
-	l.buf = append(l.buf, p...)
-	for {
-		i := bytes.IndexByte(l.buf, '\n')
-		if i < 0 {
-			break
-		}
-		if s := strings.TrimSpace(string(l.buf[:i])); s != "" {
-			l.last = s
-		}
-		l.buf = l.buf[i+1:]
-	}
-	if len(l.buf) > 4*maxTailLine {
-		l.buf = l.buf[len(l.buf)-4*maxTailLine:]
-	}
-	return len(p), nil
-}
-
-func (l *lastLine) String() string {
-	s := strings.TrimSpace(string(l.buf))
-	if s == "" {
-		s = l.last
-	}
-	if len(s) > maxTailLine {
-		s = s[:maxTailLine] + "..."
-	}
-	return s
-}
-
-// clone shallow-fetches exactly job.Sha into release/src. The token is
-// passed to git through GIT_CONFIG_* environment variables as an HTTP
-// header, so it never appears in argv, the remote URL, .git/config or logs.
+// clone fetches exactly job.Sha into release/src (see tmpl.Fetch).
 func (e *Executor) clone(ctx context.Context, rep agent.Reporter, remoteURL *url.URL, job *api.AgentJob, n *names) error {
 	if err := os.RemoveAll(n.release); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(n.src, 0o700); err != nil {
-		return err
-	}
-	remote := remoteURL.String()
-	base := remoteURL.Scheme + "://" + remoteURL.Host
-	env := []string{"GIT_TERMINAL_PROMPT=0"}
-	if job.CloneToken != "" {
-		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + job.CloneToken))
-		rep.Mask(job.CloneToken, basic)
-		env = append(env,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http."+base+"/.extraheader",
-			"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+basic,
-		)
-	}
-	steps := []runner.Cmd{
-		{Name: "git", Args: []string{"init", "-q"}},
-		{Name: "git", Args: []string{"fetch", "--depth", "1", "--no-tags", remote, job.Sha}, Env: env},
-		{Name: "git", Args: []string{"checkout", "-q", "--detach", "FETCH_HEAD"}},
-	}
-	for _, c := range steps {
-		c.Dir = n.src
-		if err := e.run(ctx, rep, c); err != nil {
-			return err
-		}
-	}
-	return nil
+	return tmpl.Fetch(ctx, e.Runner, rep, remoteURL, job.Sha, job.CloneToken, n.src)
 }
 
 func (e *Executor) build(ctx context.Context, rep agent.Reporter, n *names) error {
@@ -361,21 +256,7 @@ func (e *Executor) env(ctx context.Context, rep agent.Reporter, src api.EnvSourc
 	return nil
 }
 
-func writeFile0600(path, content string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.WriteString(content); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
+func writeFile0600(path, content string) error { return tmpl.WriteFile0600(path, content) }
 
 func (e *Executor) up(ctx context.Context, rep agent.Reporter, cfg api.HomelabConfig, n *names, envFile string) error {
 	compose, err := RenderCompose(ComposeSpec{
