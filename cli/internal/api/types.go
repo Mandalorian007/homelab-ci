@@ -87,8 +87,9 @@ const (
 
 // Templates (Template).
 const (
-	TemplateDocker = gen.Docker
-	TemplateNative = gen.Native
+	TemplateDocker  = gen.Docker
+	TemplateNative  = gen.Native
+	TemplateCompose = gen.Compose
 )
 
 // Service states (ServiceState).

@@ -9,9 +9,9 @@
 // is only the source the script reads from. The agent never keeps a
 // competing `current` symlink.
 //
-// A native job runs only if the device's own allowlist (agent.native.allow
-// in the agent config file) names the repo. The control plane can't change
-// that list.
+// A native job runs only if the device's own allowlist (agent.allow in the
+// agent config file, shared with the compose template) names the repo. The
+// control plane can't change that list.
 package native
 
 import (
@@ -19,8 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,7 +58,7 @@ const (
 )
 
 // ErrNotAllowed is returned when the repo isn't on this device's allowlist.
-var ErrNotAllowed = errors.New("not on this device's native allowlist")
+var ErrNotAllowed = config.ErrNotAllowed
 
 // SecretsFetcher fetches secrets from Infisical. It picks the project for
 // repo (owner/name) itself and reports which one it used.
@@ -75,10 +73,11 @@ type Executor struct {
 	Infisical *infisical.Credentials // nil when the device has no identity
 	DataDir   string                 // ~/.local/share/homelab-ci
 
-	// Settings returns the device's native settings (allowlist, PATH). It
-	// is called for every job, so an allowlist change applies to the next
-	// deploy without restarting the agent. A nil result allows nothing.
-	Settings func() (*config.NativeConfig, error)
+	// Settings returns the device's host-level settings (allowlist, native
+	// PATH). It is called for every job, so an allowlist change applies to
+	// the next deploy without restarting the agent. A nil result allows
+	// nothing.
+	Settings func() (*config.HostSettings, error)
 
 	// LoginPath returns the user's login-shell PATH. Nil uses the real
 	// login shell; tests replace it.
@@ -120,7 +119,7 @@ func (e *Executor) defaults() {
 		e.LoginPath = LoginShellPath
 	}
 	if e.HTTPGet == nil {
-		e.HTTPGet = httpGet
+		e.HTTPGet = tmpl.HTTPGet
 	}
 }
 
@@ -141,8 +140,6 @@ type paths struct {
 	stateFile   string // state/native-<owner>-<repo>.json
 }
 
-var checkoutRe = regexp.MustCompile(`^([0-9]+)-[0-9a-f]{7,64}$`)
-
 func newPaths(dataDir, fullName string, id int, sha string) (*paths, error) {
 	owner, repo, err := tmpl.SplitRepo(fullName)
 	if err != nil {
@@ -154,13 +151,9 @@ func newPaths(dataDir, fullName string, id int, sha string) (*paths, error) {
 	if id <= 0 {
 		return nil, fmt.Errorf("invalid deploy id %d", id)
 	}
-	short := sha
-	if len(short) > 12 {
-		short = short[:12]
-	}
 	p := &paths{owner: owner, repo: repo}
 	p.serviceDir = filepath.Join(dataDir, "native", owner, repo)
-	p.checkout = filepath.Join(p.serviceDir, strconv.Itoa(id)+"-"+short)
+	p.checkout = filepath.Join(p.serviceDir, tmpl.CheckoutName(id, sha))
 	p.stateFile = filepath.Join(dataDir, "state", "native-"+owner+"-"+repo+".json")
 	return p, nil
 }
@@ -212,11 +205,6 @@ type plan struct {
 	env       *infisical.Ref
 }
 
-func isHTTPURL(s string) bool {
-	l := strings.ToLower(s)
-	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
-}
-
 // validateConfig re-checks the server-validated config (defence in depth).
 func validateConfig(cfg api.HomelabConfig) (*plan, error) {
 	if cfg.Template != api.TemplateNative {
@@ -224,6 +212,9 @@ func validateConfig(cfg api.HomelabConfig) (*plan, error) {
 	}
 	if len(cfg.Ports) > 0 || len(cfg.Volumes) > 0 {
 		return nil, errors.New("ports and volumes are docker only")
+	}
+	if cfg.File != nil || cfg.Project != nil || len(cfg.EnvFiles) > 0 {
+		return nil, errors.New("file, project and env_files are compose only")
 	}
 	pl := &plan{}
 	d := deref(cfg.Deploy)
@@ -241,16 +232,8 @@ func validateConfig(cfg api.HomelabConfig) (*plan, error) {
 		}
 		pl.rollback = &c
 	}
-	if h := strings.TrimSpace(deref(cfg.Health)); h != "" {
-		if isHTTPURL(h) {
-			u, err := url.Parse(h)
-			if err != nil || u.Host == "" {
-				return nil, fmt.Errorf("health %q must be a valid http(s) URL", h)
-			}
-			pl.healthURL = h
-		} else {
-			pl.healthCmd = h
-		}
+	if pl.healthURL, pl.healthCmd, err = tmpl.ParseHealth(deref(cfg.Health)); err != nil {
+		return nil, err
 	}
 	if cfg.Env != nil {
 		ref, err := infisical.NewRef(string(cfg.Env.Provider), cfg.Env.Path, cfg.Env.Environment)
@@ -284,19 +267,9 @@ func (e *Executor) Execute(ctx context.Context, job *api.AgentJob, rep agent.Rep
 	}
 
 	// The allowlist is checked before anything touches the device.
-	var settings config.NativeConfig
-	if e.Settings != nil {
-		s, err := e.Settings()
-		if err != nil {
-			return failed(fmt.Errorf("read this device's native settings: %w", err))
-		}
-		if s != nil {
-			settings = *s
-		}
-	}
-	if !config.NativeAllowed(settings.Allow, job.Repo) {
-		rep.Logf("refusing: %s is not on this device's native allowlist; nothing was run", job.Repo)
-		return failed(fmt.Errorf("%s is %w. The device's owner can allow it with: hl agent native allow %s", job.Repo, ErrNotAllowed, job.Repo))
+	settings, err := tmpl.CheckAllowed(e.Settings, rep, job.Repo, "native")
+	if err != nil {
+		return failed(err)
 	}
 
 	remote, err := tmpl.Remote(job.CloneUrl, p.owner, p.repo)
@@ -328,7 +301,7 @@ func (e *Executor) Execute(ctx context.Context, job *api.AgentJob, rep agent.Rep
 		return failed(err)
 	}
 
-	pathVal, source := e.resolvePath(ctx, settings)
+	pathVal, source := e.resolvePath(ctx, settings.NativePath)
 	rep.Logf("PATH (%s): %s", source, pathVal)
 	env := buildEnv(rep, secrets, standardEnv(job, p, st), pathVal)
 
@@ -492,49 +465,10 @@ func (e *Executor) runScript(ctx context.Context, rep agent.Reporter, checkout s
 }
 
 func (e *Executor) health(ctx context.Context, rep agent.Reporter, pl *plan, checkout string, env []string) error {
-	deadline := time.Now().Add(e.HealthWindow)
-	if pl.healthURL != "" {
-		rep.Logf("waiting up to %s for %s to return 2xx", e.HealthWindow, pl.healthURL)
-	} else {
-		rep.Logf("waiting up to %s for the health command to exit 0: %s", e.HealthWindow, pl.healthCmd)
-	}
-	last := "no response"
-	for attempt := 1; ; attempt++ {
-		if pl.healthURL != "" {
-			code, err := e.HTTPGet(ctx, pl.healthURL)
-			switch {
-			case err == nil && code >= 200 && code <= 299:
-				rep.Logf("health ok: HTTP %d", code)
-				return nil
-			case err != nil:
-				last = err.Error()
-			default:
-				last = fmt.Sprintf("HTTP %d", code)
-			}
-		} else {
-			actx, cancel := context.WithTimeout(ctx, e.HealthAttempt)
-			err := tmpl.Run(actx, e.Runner, rep, runner.Cmd{Dir: checkout, Name: "/bin/sh", Args: []string{"-c", pl.healthCmd}, Env: env})
-			cancel()
-			if err == nil {
-				rep.Logf("health ok: the command exited 0 (attempt %d)", attempt)
-				return nil
-			}
-			last = err.Error()
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !time.Now().Add(e.HealthInterval).Before(deadline) {
-			what := pl.healthURL + " did not return 2xx"
-			if pl.healthURL == "" {
-				what = "the health command did not exit 0"
-			}
-			return fmt.Errorf("health check failed: %s within %s (last: %s)", what, e.HealthWindow, last)
-		}
-		if err := sleepCtx(ctx, e.HealthInterval); err != nil {
-			return err
-		}
-	}
+	return tmpl.Health{
+		URL: pl.healthURL, Command: pl.healthCmd, Dir: checkout, Env: env,
+		Window: e.HealthWindow, Interval: e.HealthInterval, Attempt: e.HealthAttempt, Get: e.HTTPGet,
+	}.Wait(ctx, e.Runner, rep)
 }
 
 // rollback runs the repo's rollback command after the deploy command or
@@ -574,62 +508,11 @@ func (e *Executor) rollback(ctx context.Context, rep agent.Reporter, pl *plan, p
 // newest Keep, plus the current and previous releases. Anything else in
 // the service directory (not named <deployId>-<sha>) is left alone.
 func (e *Executor) prune(rep agent.Reporter, p *paths, st *State) {
-	keep := map[string]bool{}
+	var keep []string
 	for _, r := range []*Release{st.Current, st.Previous} {
 		if r != nil {
-			keep[filepath.Base(r.Dir)] = true
+			keep = append(keep, r.Dir)
 		}
 	}
-	entries, err := os.ReadDir(p.serviceDir)
-	if err != nil {
-		return
-	}
-	type co struct {
-		name string
-		id   int
-	}
-	var all []co
-	for _, ent := range entries {
-		m := checkoutRe.FindStringSubmatch(ent.Name())
-		if !ent.IsDir() || m == nil {
-			continue
-		}
-		id, _ := strconv.Atoi(m[1])
-		all = append(all, co{ent.Name(), id})
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].id > all[j].id })
-	for i, c := range all {
-		if i < e.Keep || keep[c.name] {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(p.serviceDir, c.name)); err != nil {
-			rep.Logf("warning: could not remove old checkout %s: %v", c.name, err)
-		}
-	}
-}
-
-var healthClient = &http.Client{Timeout: 5 * time.Second}
-
-func httpGet(ctx context.Context, url string) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := healthClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	resp.Body.Close()
-	return resp.StatusCode, nil
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
+	tmpl.PruneCheckouts(rep, p.serviceDir, e.Keep, keep...)
 }

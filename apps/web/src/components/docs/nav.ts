@@ -66,6 +66,12 @@ export const docsNav: DocSection[] = [
           "Build an image on the device and run it with Docker Compose, with health checks and automatic rollback.",
       },
       {
+        slug: "templates/compose",
+        title: "compose",
+        description:
+          "Deploy a repo's own Docker Compose file, with secrets, a data-safety check and automatic rollback.",
+      },
+      {
         slug: "templates/native",
         title: "native",
         description:

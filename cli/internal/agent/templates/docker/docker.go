@@ -167,6 +167,9 @@ func validateConfig(cfg api.HomelabConfig) error {
 	if cfg.Template != api.TemplateDocker {
 		return fmt.Errorf("template %q is not the docker template", cfg.Template)
 	}
+	if cfg.File != nil || cfg.Project != nil || len(cfg.EnvFiles) > 0 {
+		return errors.New("file, project and env_files are compose only")
+	}
 	if err := ValidatePorts(cfg.Ports); err != nil {
 		return err
 	}

@@ -143,7 +143,7 @@ On Linux, use `systemctl --user restart host-tool` in place of `launchctl`. Keep
 
 If the check doesn't pass in time, the health step fails and rollback runs.
 
-Commands are only allowed for `native`. The `docker` template accepts a URL only.
+Commands are allowed for `native` and `compose`. The `docker` template accepts a URL only.
 
 ## Rollback
 
@@ -162,13 +162,13 @@ The control plane's [rollback](/docs/cli#hl-rollback) and redeploy buttons work 
 The device's owner decides which repos may run native deploys on it:
 
 ```bash
-hl agent native allow acme/host-tool     # one repo
-hl agent native allow acme/*             # every repo of an owner
-hl agent native list
-hl agent native remove acme/host-tool
+hl agent allow acme/host-tool     # one repo
+hl agent allow acme/*             # every repo of an owner
+hl agent list
+hl agent remove acme/host-tool
 ```
 
-The list is stored as `agent.native.allow` in the device's [config file](/docs/devices#the-agent-config-file). It's read at the start of each native deploy, so changes apply without restarting the agent. The control plane never sends or changes it. A repo that isn't on it fails with "not on this device's native allowlist" and nothing runs. `docker` deploys don't use the list. See [the native allowlist](/docs/devices#the-native-allowlist) for the security model.
+The list is stored as `agent.allow` in the device's [config file](/docs/devices#the-agent-config-file) and also covers [`compose`](/docs/templates/compose) deploys. It's read at the start of each deploy, so changes apply without restarting the agent. The control plane never sends or changes it. A repo that isn't on it fails with "not on this device's allowlist" and nothing runs. `docker` deploys don't use the list. See [the allowlist](/docs/devices#the-allowlist) for the security model.
 
 ## Secrets
 
@@ -197,7 +197,7 @@ Everything runs as the agent's user, under launchd or systemd, with no sudo.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| "not on this device's native allowlist" | Run `hl agent native allow owner/repo` on the device. |
+| "not on this device's allowlist" | Run `hl agent allow owner/repo` on the device. |
 | "script deploy.sh is not in the repo at this commit" | The script isn't committed, or `deploy` names the wrong path. |
 | "script ... is not executable" | Run `git update-index --chmod=+x <script>` and commit. |
 | `command not found` in the script | The tool isn't on the scripts' `PATH`. Check the `PATH` line in the deploy log; set `agent.native.path` if your login shell doesn't provide it. |

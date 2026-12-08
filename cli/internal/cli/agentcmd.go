@@ -18,6 +18,7 @@ import (
 
 	"github.com/Mandalorian007/homelab-ci/cli/internal/agent"
 	"github.com/Mandalorian007/homelab-ci/cli/internal/agent/runner"
+	"github.com/Mandalorian007/homelab-ci/cli/internal/agent/templates/compose"
 	"github.com/Mandalorian007/homelab-ci/cli/internal/agent/templates/docker"
 	"github.com/Mandalorian007/homelab-ci/cli/internal/agent/templates/native"
 	"github.com/Mandalorian007/homelab-ci/cli/internal/api"
@@ -33,7 +34,7 @@ func (a *app) agentCmd() *cobra.Command {
 	}
 	inf := &cobra.Command{Use: "infisical", Short: "Configure this device's Infisical identity"}
 	inf.AddCommand(a.agentInfisicalLoginCmd())
-	cmd.AddCommand(a.agentEnrollCmd(), a.agentRunCmd(), inf, a.agentNativeCmd())
+	cmd.AddCommand(a.agentEnrollCmd(), a.agentRunCmd(), inf, a.agentAllowCmd(), a.agentListCmd(), a.agentRemoveCmd(), a.agentNativeCmd())
 	return cmd
 }
 
@@ -260,7 +261,9 @@ func (a *app) agentRunCmd() *cobra.Command {
 				Executors: map[api.Template]agent.Executor{
 					api.TemplateDocker: &docker.Executor{Runner: runner.Exec{}, Secrets: infisical.NewClient(), Infisical: creds, DataDir: dataDir},
 					api.TemplateNative: &native.Executor{Runner: runner.Exec{}, Secrets: infisical.NewClient(), Infisical: creds, DataDir: dataDir,
-						Settings: loadNativeSettings},
+						Settings: loadHostSettings},
+					api.TemplateCompose: &compose.Executor{Runner: runner.Exec{}, Secrets: infisical.NewClient(), Infisical: creds, DataDir: dataDir,
+						Settings: loadHostSettings},
 				},
 			}
 

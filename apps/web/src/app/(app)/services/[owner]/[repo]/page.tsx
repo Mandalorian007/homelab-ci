@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getService } from "@/lib/data"
+import { defaultComposeProject } from "@/server/config/homelab-yml"
 
 export async function generateMetadata({
   params,
@@ -127,7 +128,13 @@ async function ServiceDetail({ params }: Pick<PageProps<"/services/[owner]/[repo
                 value: config.health ? (
                   <span className="font-mono">{config.health}</span>
                 ) : (
-                  <Muted>{config.template === "native" ? "None" : "Container still running after 20s"}</Muted>
+                  <Muted>
+                    {config.template === "native"
+                      ? "None"
+                      : config.template === "compose"
+                        ? "docker compose up --wait"
+                        : "Container still running after 20s"}
+                  </Muted>
                 ),
               },
               ...(config.template === "native"
@@ -137,6 +144,26 @@ async function ServiceDetail({ params }: Pick<PageProps<"/services/[owner]/[repo
                       label: "Rollback command",
                       value: config.rollback ? <span className="font-mono">{config.rollback}</span> : <Muted>None</Muted>,
                     },
+                  ]
+                : []),
+              ...(config.template === "compose"
+                ? [
+                    {
+                      label: "Compose file",
+                      value: config.file ? <span className="font-mono">{config.file}</span> : <Muted>Default (compose.yml, docker-compose.yml, …)</Muted>,
+                    },
+                    {
+                      label: "Project",
+                      value: <span className="font-mono">{config.project ?? defaultComposeProject(service.name)}</span>,
+                    },
+                    ...(config.env_files && Object.keys(config.env_files).length
+                      ? [
+                          {
+                            label: "Env files",
+                            value: <span className="font-mono">{Object.keys(config.env_files).join(", ")}</span>,
+                          },
+                        ]
+                      : []),
                   ]
                 : []),
               ...(config.ports?.length

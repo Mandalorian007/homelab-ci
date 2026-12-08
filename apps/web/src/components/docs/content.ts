@@ -9,6 +9,7 @@ const loaders: Record<string, () => Promise<{ default: MDXContent }>> = {
   secrets: () => import("../../../content/docs/secrets.mdx"),
   templates: () => import("../../../content/docs/templates/index.mdx"),
   "templates/docker": () => import("../../../content/docs/templates/docker.mdx"),
+  "templates/compose": () => import("../../../content/docs/templates/compose.mdx"),
   "templates/native": () => import("../../../content/docs/templates/native.mdx"),
   devices: () => import("../../../content/docs/devices.mdx"),
   cli: () => import("../../../content/docs/cli.mdx"),

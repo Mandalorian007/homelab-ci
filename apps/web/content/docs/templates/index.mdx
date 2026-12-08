@@ -3,6 +3,7 @@ A template is a fixed deploy recipe built into the agent. A repo chooses one in 
 | Template | Status | Use it for |
 | --- | --- | --- |
 | [`docker`](/docs/templates/docker) | Available | Anything that runs in a container. This is the default choice. |
+| [`compose`](/docs/templates/compose) | Available | A repo with its own Compose file: several containers, such as an app with its database. |
 | [`native`](/docs/templates/native) | Available | Services that need the host: tmux, Bluetooth, the macOS Keychain, or host CLIs. |
 
 ## How a template runs
@@ -15,13 +16,19 @@ For the `docker` template the steps are:
 clone  →  build  →  env  →  up  →  health
 ```
 
-For the `native` template they are:
+For the `compose` template:
+
+```text
+clone  →  env  →  config  →  up  →  health
+```
+
+For the `native` template:
 
 ```text
 clone  →  env  →  deploy  →  health
 ```
 
-The template also owns what happens on failure. For `docker`: a failure before `up` leaves the running version alone; a failure from `up` onward puts the previous version back. See [rollback](/docs/templates/docker#rollback) for the exact rules. For `native`, a failed deploy script or health check runs the repo's `rollback` command, if it has one. See [native rollback](/docs/templates/native#rollback).
+The template also owns what happens on failure. For `docker`: a failure before `up` leaves the running version alone; a failure from `up` onward puts the previous version back. See [rollback](/docs/templates/docker#rollback) for the exact rules. For `native`, a failed deploy script or health check runs the repo's `rollback` command, if it has one. See [native rollback](/docs/templates/native#rollback). For `compose`, a failed `up` or health check brings the previous commit's checkout back up. See [compose rollback](/docs/templates/compose#rollback).
 
 ## Why repos can't define steps
 
@@ -35,43 +42,48 @@ This matters because one control plane often serves a mix of public and private 
 
 Your code still runs, of course. The `docker` template builds your `Dockerfile` and runs your image. The difference is that it runs inside a container, with the ports, volumes and secrets the config asks for, through steps you can read here.
 
-The `native` template is the exception: it runs the repo's own deploy script on the host. That's why each device keeps its own allowlist of repos that may use it. See [the native allowlist](/docs/devices#the-native-allowlist).
+`native` and `compose` are the exceptions: `native` runs the repo's own deploy script on the host, and `compose` runs the repo's own Compose file, which can mount host paths. That's why each device keeps its own allowlist of repos that may use them. See [the allowlist](/docs/devices#the-allowlist).
 
 <Callout title="Need something a template doesn't do?">
 Run it in your existing CI before merge (tests, linting, image scans), or inside your `Dockerfile`. homelab-ci's job starts after the merge.
 </Callout>
 
-## Choosing between docker and native
+## Choosing a template
 
-Start with `docker`. Move to `native` only when the service needs something a container can't reach.
+Start with `docker`. Use `compose` when the repo has its own Compose file or needs several containers. Move to `native` only when the service needs something a container can't reach.
 
-| Question | `docker` | `native` |
-| --- | --- | --- |
-| Needs only network, files and environment variables | ✓ | |
-| Needs tmux, Bluetooth, the macOS Keychain, or a host CLI | | ✓ |
-| Has an HTTP health endpoint | ✓ | ✓ |
-| Has no HTTP endpoint (a bot, a worker) | ✓ (uses "still running") | ✓ |
-| Keeps data on disk | ✓ with `volumes` | ✓ in a directory the script manages |
-| Repo is public or not fully trusted | ✓ | Only if the device allowlists it |
+| Question | `docker` | `compose` | `native` |
+| --- | --- | --- | --- |
+| Needs only network, files and environment variables | ✓ | ✓ | |
+| Needs several containers (app, database, worker) | | ✓ | |
+| Needs tmux, Bluetooth, the macOS Keychain, or a host CLI | | | ✓ |
+| Has an HTTP health endpoint | ✓ | ✓ | ✓ |
+| Has no HTTP endpoint (a bot, a worker) | ✓ (uses "still running") | ✓ (uses `--wait`) | ✓ |
+| Keeps data on disk | ✓ with `volumes` | ✓ named volumes or host paths | ✓ in a directory the script manages |
+| Repo is public or not fully trusted | ✓ | Only if the device allowlists it | Only if the device allowlists it |
 
 Some examples:
 
 - **A web API** (`api-service`): `docker`, with `ports` and a `health` URL.
 - **A chat bot** (`my-bot`): `docker`, with no ports and no `health`. The deploy is healthy if the container keeps running.
 - **A small app with a SQLite file**: `docker`, with a named volume for its data directory.
+- **An app with its own Postgres and a worker** (`my-stack`): `compose`, with the repo's `compose.yml`.
 - **A tool that drives tmux sessions or talks to a Bluetooth device**: `native`.
 
 ## Settings each template reads
 
-| Field | `docker` | `native` |
-| --- | --- | --- |
-| `template` | ✓ | ✓ |
-| `target` | ✓ | ✓ |
-| `env` | ✓ | ✓ |
-| `health` | ✓ (URL) | ✓ (URL or command) |
-| `ports` | ✓ | |
-| `volumes` | ✓ | |
-| `deploy` | | ✓ |
-| `rollback` | | ✓ |
+| Field | `docker` | `compose` | `native` |
+| --- | --- | --- | --- |
+| `template` | ✓ | ✓ | ✓ |
+| `target` | ✓ | ✓ | ✓ |
+| `env` | ✓ | ✓ | ✓ |
+| `health` | ✓ (URL) | ✓ (URL or command) | ✓ (URL or command) |
+| `ports` | ✓ | | |
+| `volumes` | ✓ | | |
+| `file` | | ✓ | |
+| `project` | | ✓ | |
+| `env_files` | | ✓ | |
+| `deploy` | | | ✓ |
+| `rollback` | | | ✓ |
 
 The [`.homelab.yml` reference](/docs/homelab-yml) has the type, default and examples for each field.

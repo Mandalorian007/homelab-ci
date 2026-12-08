@@ -9,7 +9,7 @@ The field table and the field details on this page are generated from the same s
 ## Full example
 
 ```yaml title=".homelab.yml"
-template: docker                         # docker | native
+template: docker                         # docker | compose | native
 target: mini                             # a device name or a label
 env: infisical:/api-service/prod         # optional: secrets from Infisical
 health: http://localhost:3000/health     # optional: HTTP health check
@@ -46,11 +46,13 @@ When `.homelab.yml` is invalid, nothing is deployed. The control plane creates a
 
 | Error | Cause and fix |
 | --- | --- |
-| `template` is not `docker` or `native` | The value is misspelled. |
-| only the docker template uses `ports` (or `volumes`) | `ports` and `volumes` are docker-only. A `native` service binds its own ports. |
+| `template` is not `docker`, `native` or `compose` | The value is misspelled. |
+| only the docker template uses `ports` (or `volumes`) | `ports` and `volumes` are docker-only. A `native` service binds its own ports; a `compose` stack declares them in its Compose file. |
+| only the compose template uses `file` (or `project`, `env_files`) | Those keys are for `compose`. |
 | only the native template uses `deploy` (or `rollback`) | Those keys are for `native`. |
 | `deploy` must be a script path inside the repo | The script path can't start with `/` or `-` or contain `..`, and arguments can't contain shell characters. Put logic in the script. |
-| a health command is native only | For `docker`, `health` must be an `http://` or `https://` URL. |
+| health commands are for native and compose only | For `docker`, `health` must be an `http://` or `https://` URL. |
+| `env_files` must be a path inside the repo | Keys are repo-relative paths like `web/.env`: no leading `/`, no `..`, nothing under `.git`. |
 | `target` is missing | Every config needs a target. Use a device name (see `hl devices`) or a label. |
 | `env` doesn't start with `infisical:` | Infisical is the only supported secrets source. Use `infisical:/path/environment`. |
 | `ports` or `volumes` is not a list | Write a YAML list, even for one entry: `ports: ["3000:3000"]`. |
@@ -79,5 +81,6 @@ ports:
 
 - [How templates work](/docs/templates)
 - [The docker template](/docs/templates/docker): how `health`, `ports` and `volumes` behave on the device.
+- [The compose template](/docs/templates/compose): how `file`, `project` and `env_files` behave on the device.
 - [Secrets with Infisical](/docs/secrets): how `env` maps to an Infisical project, environment and path.
 - [Devices and agents](/docs/devices#labels-and-targeting): how `target` picks a device.

@@ -40,7 +40,7 @@ export const HomelabConfigSchema = z
     env: EnvSourceSchema.optional(),
     health: z.string().optional().openapi({
       example: "http://localhost:3000/health",
-      description: "An http(s) URL, or (native only) a shell command run in the checkout.",
+      description: "An http(s) URL, or (native and compose only) a shell command run in the checkout.",
     }),
     ports: z.array(z.string()).optional().openapi({ example: ["3000:3000"] }),
     volumes: z.array(z.string()).optional().openapi({ example: ["data:/app/data"] }),
@@ -51,6 +51,19 @@ export const HomelabConfigSchema = z
     rollback: z.string().optional().openapi({
       example: "scripts/release.sh rollback",
       description: "native only: the rollback command, run after a failed deploy or health check. Omitted means none.",
+    }),
+    file: z.string().optional().openapi({
+      example: "compose.yml",
+      description:
+        "compose only: the Compose file, a repo-relative path. Omitted means the first of compose.yml, compose.yaml, docker-compose.yml, docker-compose.yaml that exists.",
+    }),
+    project: z.string().optional().openapi({
+      example: "my-stack",
+      description: "compose only: the Compose project name. Omitted means the repo name, lowercased and sanitised.",
+    }),
+    env_files: z.record(z.string(), EnvSourceSchema).optional().openapi({
+      example: { "web/.env": { provider: "infisical", path: "/my-stack/web", environment: "prod" } },
+      description: "compose only: extra secret files to write into the checkout, keyed by repo-relative path.",
     }),
   })
   .openapi("HomelabConfig", { description: "A parsed and validated `.homelab.yml`." });

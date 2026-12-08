@@ -8,7 +8,7 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
 
-export const TEMPLATES = ["docker", "native"] as const;
+export const TEMPLATES = ["docker", "native", "compose"] as const;
 export type Template = (typeof TEMPLATES)[number];
 /** Templates a valid config can carry: all of them. */
 export const DEPLOYABLE_TEMPLATES = TEMPLATES;
@@ -39,6 +39,37 @@ const INFISICAL_RE = /^infisical:(\/[^\s]*)$/;
 const SCRIPT_PATH_RE = /^(?![/-])(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,200}$/;
 const SCRIPT_ARG_RE = /^[A-Za-z0-9._/=:,@+-]{1,200}$/;
 const HTTP_URL_RE = /^https?:\/\//i;
+/** A compose project name, as Docker Compose accepts it. */
+const PROJECT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const PATH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * A path inside the repo, such as `deploy/compose.yml` or `web/.env`:
+ * forward slashes, no leading `/`, no empty, `.` or `..` segments, nothing
+ * under `.git`, and only letters, digits and `._-` in each segment.
+ */
+export function isRepoPath(value: string): boolean {
+  if (value.length === 0 || value.length > 200) return false;
+  const segments = value.split("/");
+  if (segments[0] === ".git") return false;
+  return segments.every((s) => s !== "." && s !== ".." && PATH_SEGMENT_RE.test(s));
+}
+
+/** The compose files the agent looks for, in order, when `file` is omitted. */
+export const DEFAULT_COMPOSE_FILES = ["compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml"] as const;
+
+/**
+ * The compose project name used when `project` is omitted: the repo name,
+ * lowercased, with anything outside `a-z0-9_-` replaced by `-`. The agent
+ * computes the same value.
+ */
+export function defaultComposeProject(repoName: string): string {
+  return repoName
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 63);
+}
 
 /** Splits a native `deploy`/`rollback` command into its script path and arguments. */
 export function parseScriptCommand(value: string): { path: string; args: string[] } | null {
@@ -80,31 +111,32 @@ function field<T extends z.ZodType>(name: string, schema: T, description: string
 const template = field(
   "template",
   z.enum(TEMPLATES),
-  "Which deploy template runs this repo. `docker` builds the repo's Dockerfile on the device and runs it with Docker Compose. `native` checks the repo out on the host and runs the repo's own deploy script there; the device must allowlist the repo.",
-  { type: '"docker" | "native"', templates: ["docker", "native"], example: "template: docker" },
+  "Which deploy template runs this repo. `docker` builds the repo's Dockerfile on the device and runs it with Docker Compose. `native` checks the repo out on the host and runs the repo's own deploy script there. `compose` runs the repo's own Docker Compose file, with as many services as it defines. The device must allowlist the repo for `native` and `compose`.",
+  { type: '"docker" | "native" | "compose"', templates: ["docker", "native", "compose"], example: "template: docker" },
 );
 
 const target = field(
   "target",
   z.string().regex(NAME_RE, "must be a device name or label: letters, digits, '.', '_' or '-', up to 63 characters"),
   "The device that deploys this repo: a device name, or a label that one of your devices has (for example `linux`). The first matching online device in the repo's installation claims the job.",
-  { type: "string", templates: ["docker", "native"], example: "target: mini" },
+  { type: "string", templates: ["docker", "native", "compose"], example: "target: mini" },
 );
+
+const envSource = z
+  .string()
+  .refine((v) => parseEnvShorthand(v) !== null, {
+    message: "must look like infisical:/<path>/<environment>, for example infisical:/my-bot/prod",
+  })
+  .transform((v) => parseEnvShorthand(v) as EnvSource);
 
 const env = field(
   "env",
-  z
-    .string()
-    .refine((v) => parseEnvShorthand(v) !== null, {
-      message: "must look like infisical:/<path>/<environment>, for example infisical:/my-bot/prod",
-    })
-    .transform((v) => parseEnvShorthand(v) as EnvSource)
-    .optional(),
-  "Where the device fetches secrets from at deploy time, as `infisical:/<path>/<environment>`. `infisical:/my-bot/prod` reads secret path `/my-bot` in environment `prod` of the Infisical project named after the repo, using the device's own Infisical machine identity. The control plane stores only this path, never the values.",
+  envSource.optional(),
+  "Where the device fetches secrets from at deploy time, as `infisical:/<path>/<environment>`. `infisical:/my-bot/prod` reads secret path `/my-bot` in environment `prod` of the Infisical project named after the repo, using the device's own Infisical machine identity. The control plane stores only this path, never the values. With `compose`, the secrets are written to `.env` next to the compose file, for Compose's variable interpolation.",
   {
     type: "string",
     default: "no secrets are injected",
-    templates: ["docker", "native"],
+    templates: ["docker", "native", "compose"],
     example: "env: infisical:/my-bot/prod",
   },
 );
@@ -114,11 +146,11 @@ const healthUrl = z.url({ protocol: /^https?$/, message: "must be an http:// or 
 const health = field(
   "health",
   z.string().trim().min(1, "must not be empty").max(500).optional(),
-  "Checked from the device after the deploy. An `http://` or `https://` URL is healthy when it returns a 2xx status within 60 seconds. With `native`, any other value is a shell command run in the checkout (with the deploy's environment), healthy when it exits 0 within 60 seconds; it is retried every 2 seconds. Without `health`, `docker` checks that the container is still running after 20 seconds, and `native` skips the check.",
+  "Checked from the device after the deploy. An `http://` or `https://` URL is healthy when it returns a 2xx status within 60 seconds. With `native` and `compose`, any other value is a shell command run in the checkout, healthy when it exits 0 within 60 seconds; it is retried every 2 seconds. Without `health`, `docker` checks that the container is still running after 20 seconds, `native` skips the check, and `compose` relies on `docker compose up --wait`.",
   {
-    type: "string (URL, or a command for native)",
-    default: "docker: container still running after 20s; native: no check",
-    templates: ["docker", "native"],
+    type: "string (URL, or a command for native and compose)",
+    default: "docker: container still running after 20s; native: no check; compose: up --wait",
+    templates: ["docker", "native", "compose"],
     example: "health: http://localhost:3000/health",
   },
 );
@@ -192,17 +224,80 @@ const rollback = field(
   },
 );
 
-const DOCKER_ONLY = ["ports", "volumes"] as const;
-const NATIVE_ONLY = ["deploy", "rollback"] as const;
+const file = field(
+  "file",
+  z
+    .string()
+    .refine(isRepoPath, { message: "must be a path inside the repo, like compose.yml or deploy/compose.yml" })
+    .optional(),
+  "The Compose file for `compose`, as a path from the repo root. Relative paths inside it (build contexts, `env_file`) resolve from its directory, as when you run `docker compose` there by hand.",
+  {
+    type: "string",
+    default: `the first of ${DEFAULT_COMPOSE_FILES.join(", ")} that exists`,
+    templates: ["compose"],
+    example: "file: deploy/compose.yml",
+  },
+);
+
+const project = field(
+  "project",
+  z
+    .string()
+    .regex(PROJECT_RE, "must be a Compose project name: lowercase letters, digits, '_' or '-', up to 63 characters")
+    .optional(),
+  "The Compose project name for `compose`. Containers, networks and named volumes are scoped to it, so set it to the name a stack already runs under to adopt that stack without recreating its volumes.",
+  {
+    type: "string",
+    default: "the repo name, lowercased, with other characters replaced by -",
+    templates: ["compose"],
+    example: "project: my-stack",
+  },
+);
+
+const envFiles = field(
+  "env_files",
+  z
+    .record(
+      z.string().refine(isRepoPath, { message: "must be a path inside the repo, like web/.env" }),
+      envSource,
+    )
+    .refine((m) => Object.keys(m).length <= 16, { message: "at most 16 files" })
+    .optional(),
+  "Extra secret files for `compose`, for services that read their own `env_file:`. Each key is a path inside the repo; each value is an Infisical source in the same form as `env`. The agent writes each file (mode 0600) into the checkout before `docker compose up`. A key can't name a file the repo already commits.",
+  {
+    type: "map of path to string",
+    default: "none",
+    templates: ["compose"],
+    example: "env_files:\n  web/.env: infisical:/my-stack/web/prod",
+  },
+);
+
+/** The directory of a repo path, "" for the root. */
+function repoDir(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i < 0 ? "" : path.slice(0, i);
+}
 
 export const homelabConfigSchema = z
-  .strictObject({ template, target, env, health, ports, volumes, deploy, rollback })
+  .strictObject({ template, target, env, health, ports, volumes, deploy, rollback, file, project, env_files: envFiles })
   .superRefine((cfg, ctx) => {
-    const only = cfg.template === "docker" ? NATIVE_ONLY : DOCKER_ONLY;
-    for (const key of only) {
-      if (cfg[key] !== undefined) {
-        const other = cfg.template === "docker" ? "native" : "docker";
-        ctx.addIssue({ code: "custom", path: [key], message: `only the ${other} template uses ${key}` });
+    for (const [key, meta] of fieldMeta) {
+      if (meta.templates.includes(cfg.template) || cfg[key as keyof typeof cfg] === undefined) continue;
+      const names = meta.templates.join(" and ");
+      const verb = meta.templates.length > 1 ? "use" : "uses";
+      ctx.addIssue({ code: "custom", path: [key], message: `only the ${names} template${meta.templates.length > 1 ? "s" : ""} ${verb} ${key}` });
+    }
+    if (cfg.template === "compose" && cfg.env !== undefined && cfg.env_files !== undefined) {
+      // `env` is written to .env next to the compose file. With no `file`,
+      // the agent's default files are all at the repo root.
+      const dir = cfg.file ? repoDir(cfg.file) : "";
+      const dotEnv = dir ? `${dir}/.env` : ".env";
+      if (dotEnv in cfg.env_files) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["env_files", dotEnv],
+          message: `${dotEnv} is where env is written; use env or this entry, not both`,
+        });
       }
     }
     if (cfg.health !== undefined) {
@@ -213,7 +308,7 @@ export const homelabConfigSchema = z
         ctx.addIssue({
           code: "custom",
           path: ["health"],
-          message: "must be an http:// or https:// URL (health commands are native only)",
+          message: "must be an http:// or https:// URL (health commands are for native and compose only)",
         });
       }
     }

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { fieldDocs, formatConfigErrors, parseEnvShorthand, parseHomelabYml, parseScriptCommand } from "./homelab-yml";
+import {
+  defaultComposeProject,
+  fieldDocs,
+  formatConfigErrors,
+  isRepoPath,
+  parseEnvShorthand,
+  parseHomelabYml,
+  parseScriptCommand,
+} from "./homelab-yml";
 
 describe("parseHomelabYml", () => {
   it("parses a full docker config and expands the env shorthand", () => {
@@ -89,10 +97,96 @@ describe("parseHomelabYml", () => {
 
     const cmd = parseHomelabYml("template: docker\ntarget: mini\nhealth: curl -f http://localhost/\n");
     expect(cmd.ok).toBe(false);
-    if (!cmd.ok) expect(cmd.errors).toEqual([{ path: "health", message: expect.stringContaining("native only") }]);
+    if (!cmd.ok) expect(cmd.errors).toEqual([{ path: "health", message: expect.stringContaining("native and compose only") }]);
+
+    const composeOnly = parseHomelabYml("template: docker\ntarget: mini\nfile: compose.yml\nproject: x\nenv_files:\n  a/.env: infisical:/x/prod\n");
+    expect(composeOnly.ok).toBe(false);
+    if (!composeOnly.ok) {
+      expect(composeOnly.errors.map((e) => e.path).sort()).toEqual(["env_files", "file", "project"]);
+      expect(composeOnly.errors[0].message).toBe("only the compose template uses file");
+    }
 
     const badUrl = parseHomelabYml("template: native\ntarget: mini\nhealth: http://\n");
     expect(badUrl.ok).toBe(false);
+  });
+
+  it("parses a full compose config", () => {
+    const result = parseHomelabYml(
+      [
+        "template: compose",
+        "target: mini",
+        "file: deploy/compose.yml",
+        "project: my-stack",
+        "env: infisical:/my-stack/prod",
+        "env_files:",
+        "  web/.env: infisical:/my-stack/web/prod",
+        "  worker/secrets.env: infisical:/worker/staging",
+        "health: docker compose ps --status running web",
+      ].join("\n"),
+    );
+    expect(result).toEqual({
+      ok: true,
+      config: {
+        template: "compose",
+        target: "mini",
+        file: "deploy/compose.yml",
+        project: "my-stack",
+        env: { provider: "infisical", path: "/my-stack", environment: "prod" },
+        env_files: {
+          "web/.env": { provider: "infisical", path: "/my-stack/web", environment: "prod" },
+          "worker/secrets.env": { provider: "infisical", path: "/worker", environment: "staging" },
+        },
+        health: "docker compose ps --status running web",
+      },
+    });
+  });
+
+  it("accepts a minimal compose config, with a URL health check", () => {
+    expect(parseHomelabYml("template: compose\ntarget: mini\n")).toEqual({
+      ok: true,
+      config: { template: "compose", target: "mini" },
+    });
+    expect(parseHomelabYml("template: compose\ntarget: mini\nhealth: http://localhost:8080/\n").ok).toBe(true);
+  });
+
+  it("rejects docker and native fields for compose", () => {
+    const result = parseHomelabYml(
+      'template: compose\ntarget: mini\nports: ["80:80"]\nvolumes: ["d:/d"]\ndeploy: deploy.sh\nrollback: deploy.sh rollback\n',
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.map((e) => e.path).sort()).toEqual(["deploy", "ports", "rollback", "volumes"]);
+      expect(result.errors.find((e) => e.path === "ports")?.message).toBe("only the docker template uses ports");
+    }
+  });
+
+  it("rejects unsafe compose paths and project names", () => {
+    for (const bad of ["/etc/compose.yml", "../compose.yml", "a/../b.yml", "./compose.yml", "a//b.yml", ".git/config", "compose.yml ", "a/"]) {
+      const result = parseHomelabYml(`template: compose\ntarget: mini\nfile: ${JSON.stringify(bad)}\n`);
+      expect(result.ok, bad).toBe(false);
+      if (!result.ok) expect(result.errors.map((e) => e.path), bad).toEqual(["file"]);
+    }
+    for (const bad of ["/abs/.env", "../.env", "web/../../x", ".git/hooks/pre-commit", "a b/.env"]) {
+      const result = parseHomelabYml(`template: compose\ntarget: mini\nenv_files:\n  ${JSON.stringify(bad)}: infisical:/x/prod\n`);
+      expect(result.ok, bad).toBe(false);
+    }
+    const badSource = parseHomelabYml("template: compose\ntarget: mini\nenv_files:\n  web/.env: vault:/x\n");
+    expect(badSource.ok).toBe(false);
+    for (const bad of ["My-Stack", "-stack", "my stack", "my.stack", "a".repeat(64)]) {
+      expect(parseHomelabYml(`template: compose\ntarget: mini\nproject: ${JSON.stringify(bad)}\n`).ok, bad).toBe(false);
+    }
+    expect(parseHomelabYml("template: compose\ntarget: mini\nproject: my_stack-2\n").ok).toBe(true);
+  });
+
+  it("rejects an env_files entry that collides with env's .env", () => {
+    const root = parseHomelabYml("template: compose\ntarget: mini\nenv: infisical:/a/prod\nenv_files:\n  .env: infisical:/b/prod\n");
+    expect(root.ok).toBe(false);
+    if (!root.ok) expect(root.errors).toEqual([{ path: "env_files..env", message: expect.stringContaining("use env or this entry") }]);
+    const sub = parseHomelabYml(
+      "template: compose\ntarget: mini\nfile: deploy/compose.yml\nenv: infisical:/a/prod\nenv_files:\n  deploy/.env: infisical:/b/prod\n  .env: infisical:/c/prod\n",
+    );
+    expect(sub.ok).toBe(false);
+    if (!sub.ok) expect(sub.errors.map((e) => e.path)).toEqual(["env_files.deploy/.env"]);
   });
 
   it("reports missing and unknown fields", () => {
@@ -148,7 +242,19 @@ describe("parseEnvShorthand", () => {
 describe("fieldDocs", () => {
   it("documents every field", () => {
     const docs = fieldDocs();
-    expect(docs.map((d) => d.name)).toEqual(["template", "target", "env", "health", "ports", "volumes", "deploy", "rollback"]);
+    expect(docs.map((d) => d.name)).toEqual([
+      "template",
+      "target",
+      "env",
+      "health",
+      "ports",
+      "volumes",
+      "deploy",
+      "rollback",
+      "file",
+      "project",
+      "env_files",
+    ]);
     for (const d of docs) {
       expect(d.description.length).toBeGreaterThan(10);
       expect(d.example).toContain(`${d.name}:`);
@@ -156,5 +262,21 @@ describe("fieldDocs", () => {
     expect(docs.find((d) => d.name === "template")?.required).toBe(true);
     expect(docs.find((d) => d.name === "ports")).toMatchObject({ required: false, templates: ["docker"] });
     expect(docs.find((d) => d.name === "deploy")).toMatchObject({ required: false, default: "deploy.sh", templates: ["native"] });
+    expect(docs.find((d) => d.name === "env_files")).toMatchObject({ required: false, templates: ["compose"] });
+  });
+});
+
+describe("compose helpers", () => {
+  it("derives the default project name from the repo name", () => {
+    expect(defaultComposeProject("my-stack")).toBe("my-stack");
+    expect(defaultComposeProject("My.Stack")).toBe("my-stack");
+    expect(defaultComposeProject("_api_service")).toBe("api_service");
+  });
+  it("checks repo paths", () => {
+    expect(isRepoPath("compose.yml")).toBe(true);
+    expect(isRepoPath("deploy/.env")).toBe(true);
+    expect(isRepoPath("")).toBe(false);
+    expect(isRepoPath(".git/x")).toBe(false);
+    expect(isRepoPath("a/./b")).toBe(false);
   });
 });

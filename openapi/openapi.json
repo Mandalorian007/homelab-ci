@@ -228,7 +228,8 @@
         "type": "string",
         "enum": [
           "docker",
-          "native"
+          "native",
+          "compose"
         ]
       },
       "HomelabConfig": {
@@ -247,7 +248,7 @@
           "health": {
             "type": "string",
             "example": "http://localhost:3000/health",
-            "description": "An http(s) URL, or (native only) a shell command run in the checkout."
+            "description": "An http(s) URL, or (native and compose only) a shell command run in the checkout."
           },
           "ports": {
             "type": "array",
@@ -276,6 +277,30 @@
             "type": "string",
             "example": "scripts/release.sh rollback",
             "description": "native only: the rollback command, run after a failed deploy or health check. Omitted means none."
+          },
+          "file": {
+            "type": "string",
+            "example": "compose.yml",
+            "description": "compose only: the Compose file, a repo-relative path. Omitted means the first of compose.yml, compose.yaml, docker-compose.yml, docker-compose.yaml that exists."
+          },
+          "project": {
+            "type": "string",
+            "example": "my-stack",
+            "description": "compose only: the Compose project name. Omitted means the repo name, lowercased and sanitised."
+          },
+          "env_files": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EnvSource"
+            },
+            "example": {
+              "web/.env": {
+                "provider": "infisical",
+                "path": "/my-stack/web",
+                "environment": "prod"
+              }
+            },
+            "description": "compose only: extra secret files to write into the checkout, keyed by repo-relative path."
           }
         },
         "required": [

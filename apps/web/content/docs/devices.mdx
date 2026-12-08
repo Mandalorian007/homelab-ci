@@ -143,8 +143,8 @@ It's created by `hl login` and filled in by `hl agent enroll` and `hl agent infi
       "clientSecret": "<client-secret>",
       "projectId": "<project-id>"
     },
+    "allow": ["acme/host-tool", "acme-tools/*"],
     "native": {
-      "allow": ["acme/host-tool", "acme-tools/*"],
       "path": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     }
   }
@@ -161,10 +161,10 @@ It's created by `hl login` and filled in by `hl agent enroll` and `hl agent infi
 | `agent.installationId` | `hl agent enroll` | The installation the device belongs to. |
 | `agent.agentToken` | `hl agent enroll` | The token the agent uses for heartbeats, claims and logs. |
 | `agent.infisical` | `hl agent infisical login` | The device's Infisical Universal Auth credentials, and an optional default project (`projectId`), used when no project is named after the repo. |
-| `agent.native.allow` | `hl agent native allow` / `remove` | The repos (`owner/repo`) or owners (`owner/*`) that may run [native](/docs/templates/native) deploys on this device. Empty or missing means none. |
+| `agent.allow` | `hl agent allow` / `remove` | The repos (`owner/repo`) or owners (`owner/*`) that may run [native](/docs/templates/native) and [compose](/docs/templates/compose) deploys on this device. Empty or missing means none. Older agents kept this list in `agent.native.allow`; it moves here on the next save. |
 | `agent.native.path` | by hand | Optional. The `PATH` native deploy scripts run with. When unset, the agent uses your login shell's `PATH`. See [PATH](/docs/templates/native#path). |
 
-Change it through the commands above rather than by hand; `agent.labels` and `agent.native.path` are the keys you edit directly. The agent reads it when it starts, so restart the agent after a change. The exception is `agent.native`, which is read again at the start of every native deploy.
+Change it through the commands above rather than by hand; `agent.labels` and `agent.native.path` are the keys you edit directly. The agent reads it when it starts, so restart the agent after a change. The exceptions are `agent.allow` and `agent.native`, which are read again at the start of every native or compose deploy.
 
 <Callout type="warning" title="Treat this file as a password">
 It holds tokens that let anyone act as this device and as you. Don't copy it between devices, commit it, or back it up somewhere shared.
@@ -284,22 +284,23 @@ After revoking:
 1. Revoke the device's Infisical machine identity (or its client secret) in Infisical.
 2. On the device, stop the agent service and delete `~/.config/homelab-ci/config.json`.
 
-## The native allowlist
+## The allowlist
 
-The [`native` template](/docs/templates/native) runs a repo's own deploy script directly on the host, as the agent's user. So each device keeps a **local** list of the repos or GitHub owners that may run `native` on it.
+The [`native` template](/docs/templates/native) runs a repo's own deploy script directly on the host, as the agent's user. The [`compose` template](/docs/templates/compose) runs a repo's own Compose file, which can mount any host path or run privileged containers. So each device keeps a **local** list of the repos or GitHub owners that may run `native` or `compose` on it.
 
 ```bash
-hl agent native allow acme/host-tool   # one repo
-hl agent native allow acme/*           # every repo of an owner
-hl agent native list                   # add --json for scripts
-hl agent native remove acme/host-tool
+hl agent allow acme/host-tool   # one repo
+hl agent allow acme/*           # every repo of an owner
+hl agent list                   # add --json for scripts
+hl agent remove acme/host-tool
 ```
 
-- The list lives on the device, as `agent.native.allow` in the [config file](#the-agent-config-file). The control plane never sends or changes it.
-- Entries are `owner/repo` or `owner/*`, matched without regard to case. There is no `*/*`.
-- Changes apply to the next native deploy; no restart needed.
-- A `native` deploy for a repo that isn't on the list fails on the device without running anything.
+- The list lives on the device, as `agent.allow` in the [config file](#the-agent-config-file). The control plane never sends or changes it.
+- One list covers both templates. Entries are `owner/repo` or `owner/*`, matched without regard to case. There is no `*/*`.
+- Changes apply to the next deploy; no restart needed.
+- A `native` or `compose` deploy for a repo that isn't on the list fails on the device without running anything.
 - `docker` deploys don't use the list.
+- `hl agent native allow`, `list` and `remove` still work, as aliases. A list kept by an older agent under `agent.native.allow` keeps working and moves to `agent.allow` the next time the config is saved.
 
 This is what keeps a shared or public control plane safe: installing the GitHub App on a repo never gives that repo shell access to someone else's device. Only the device's owner can grant it.
 

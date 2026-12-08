@@ -89,11 +89,13 @@ What the control plane does store: users and their GitHub tokens (for permission
 - **No inbound ports.** The agent makes outbound HTTPS requests only. You don't expose devices to the internet.
 - **Run the agent as a normal user**, not root. That user needs Docker access, which on most systems is root-equivalent on that machine. Use a device you're comfortable running your services on.
 - **Containers are your isolation boundary** for `docker` services. Don't add `privileged` settings or mount the Docker socket; the `docker` template doesn't offer them.
-- **Files with secrets** (`config.json`, each `.env`) are written with mode `0600`. Anyone who is root on the device, or the agent's user, can read them.
+- **Files with secrets** (`config.json`, each `.env` and compose `env_files`) are written with mode `0600`. Anyone who is root on the device, or the agent's user, can read them.
 
-### The native allowlist
+### The allowlist
 
-The `native` template runs a repo's own deploy script on the host, as the agent's user, with no container. Each device keeps a local allowlist of the repos or owners that may do that. The control plane can't change the list. Installing the GitHub App on a repo never gives it shell access to someone else's device. See [the native allowlist](/docs/devices#the-native-allowlist).
+The `native` template runs a repo's own deploy script on the host, as the agent's user, with no container. The `compose` template runs a repo's own Compose file, which can bind-mount any host path, use host networking or run privileged containers. Each device keeps a local allowlist of the repos or owners that may use either. The control plane can't change the list. Installing the GitHub App on a repo never gives it shell access to someone else's device. See [the allowlist](/docs/devices#the-allowlist).
+
+Compose secrets are written into the deploy's checkout (mode `0600`, in directories only the agent's user can read) and deleted with it.
 
 ## Running a shared control plane
 

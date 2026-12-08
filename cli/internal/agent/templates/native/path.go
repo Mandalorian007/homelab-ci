@@ -10,8 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/Mandalorian007/homelab-ci/cli/internal/config"
 )
 
 // commonDirs are added to PATH when the login shell can't be asked. They
@@ -28,8 +26,8 @@ func commonDirs() []string {
 // resolvePath picks the PATH for deploy scripts: the agent config's
 // native.path, else the login shell's PATH, else the agent's own PATH plus
 // the common tool directories. It returns the PATH and where it came from.
-func (e *Executor) resolvePath(ctx context.Context, s config.NativeConfig) (string, string) {
-	if p := strings.TrimSpace(s.Path); p != "" {
+func (e *Executor) resolvePath(ctx context.Context, nativePath string) (string, string) {
+	if p := strings.TrimSpace(nativePath); p != "" {
 		return p, "from agent.native.path"
 	}
 	if p, err := e.LoginPath(ctx); err == nil && strings.TrimSpace(p) != "" {

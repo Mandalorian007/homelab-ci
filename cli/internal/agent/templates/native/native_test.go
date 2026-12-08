@@ -147,7 +147,7 @@ func newSetup(t *testing.T, files map[string]string) *setup {
 		Secrets:        s.secrets,
 		Infisical:      &infisical.Credentials{SiteURL: "https://infisical.example.com", ClientID: "c", ClientSecret: "s", ProjectID: "p"},
 		DataDir:        t.TempDir(),
-		Settings:       func() (*config.NativeConfig, error) { return &config.NativeConfig{Allow: s.allow}, nil },
+		Settings:       func() (*config.HostSettings, error) { return &config.HostSettings{Allow: s.allow}, nil },
 		LoginPath:      func(context.Context) (string, error) { return os.Getenv("PATH"), nil },
 		HealthWindow:   300 * time.Millisecond,
 		HealthInterval: 50 * time.Millisecond,
@@ -183,7 +183,7 @@ func TestRefusesRepoNotOnAllowlist(t *testing.T) {
 	if len(s.rr.cmds) != 0 || s.secrets.calls != 0 || rep.evs() != "" {
 		t.Fatalf("something ran: cmds=%v secrets=%d events=%q", s.rr.cmds, s.secrets.calls, rep.evs())
 	}
-	if !strings.Contains(out.Err.Error(), "hl agent native allow acme/host-tool") {
+	if !strings.Contains(out.Err.Error(), "hl agent allow acme/host-tool") {
 		t.Fatalf("no hint: %v", out.Err)
 	}
 }
@@ -203,8 +203,8 @@ func TestAllowlistMatching(t *testing.T) {
 		{nil, "acme/host-tool", false},
 	}
 	for _, c := range cases {
-		if got := config.NativeAllowed(c.allow, c.repo); got != c.want {
-			t.Errorf("NativeAllowed(%v, %q) = %v", c.allow, c.repo, got)
+		if got := config.RepoAllowed(c.allow, c.repo); got != c.want {
+			t.Errorf("RepoAllowed(%v, %q) = %v", c.allow, c.repo, got)
 		}
 	}
 }

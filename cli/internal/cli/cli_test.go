@@ -260,6 +260,38 @@ func TestDeviceManagementForbiddenIsExplained(t *testing.T) {
 	}
 }
 
+func TestAgentAllowlistCommands(t *testing.T) {
+	setup(t, nil, "")
+	// A config written by an older agent keeps its native allowlist.
+	p, _ := config.Path()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(`{"agent":{"native":{"allow":["acme/host-tool"],"path":"/usr/bin:/bin"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run("agent", "allow", "acme/my-stack", "ACME/host-tool", "--json")
+	if code != 0 || !strings.Contains(out, `"acme/host-tool",`) || !strings.Contains(out, `"acme/my-stack"`) || !strings.Contains(out, `"path": "/usr/bin:/bin"`) {
+		t.Fatalf("exit %d out %s err %s", code, out, errOut)
+	}
+	// The old spelling still works and manages the same list.
+	code, out, _ = run("agent", "native", "remove", "acme/host-tool", "--json")
+	if code != 0 || strings.Contains(out, "host-tool") || !strings.Contains(out, "acme/my-stack") {
+		t.Fatalf("exit %d out %s", code, out)
+	}
+	code, out, _ = run("agent", "list")
+	if code != 0 || !strings.Contains(out, "acme/my-stack") {
+		t.Fatalf("exit %d out %s", code, out)
+	}
+	cfg, err := config.Load()
+	if err != nil || strings.Join(cfg.Agent.Allow, ",") != "acme/my-stack" || cfg.Agent.Native == nil || len(cfg.Agent.Native.Allow) != 0 {
+		t.Fatalf("config %+v %v", cfg.Agent, err)
+	}
+	if code, _, errOut := run("agent", "allow", "not-valid", "--json"); code == 0 || !strings.Contains(errOut, "usage") {
+		t.Fatalf("exit %d err %s", code, errOut)
+	}
+}
+
 func TestSplitLabels(t *testing.T) {
 	if got := splitLabels(" macos, ,arm64 "); strings.Join(got, "|") != "macos|arm64" {
 		t.Fatal(got)

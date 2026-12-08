@@ -1,0 +1,154 @@
+The `compose` template deploys a repo's own Docker Compose file: a stack of several containers, such as an app with its database and a worker. For each commit it checks the repo out into a fresh directory, writes the secrets next to the Compose file, checks the stack doesn't keep data in the checkout, runs `docker compose up`, checks health, and brings the previous commit back up if anything fails.
+
+## When to use it
+
+Use `compose` when the repo already has a Compose file, or the service needs more than one container. For a single container built from a `Dockerfile`, [`docker`](/docs/templates/docker) is simpler: it writes the Compose file for you.
+
+A Compose file can mount any host path, use host networking or run privileged containers, so it has as much power over the device as a host script. That's why a device runs `compose` deploys only for repos on its own [allowlist](#the-allowlist), like `native`.
+
+## Example `.homelab.yml`
+
+```yaml title=".homelab.yml"
+template: compose
+target: mini
+file: deploy/compose.yml             # optional
+project: my-stack                    # optional: default is the repo name
+env: infisical:/my-stack/prod        # optional: written to deploy/.env
+env_files:                           # optional
+  deploy/worker.env: infisical:/my-stack/worker/prod
+health: http://localhost:8080/health # optional: a URL or a command
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `file` | the first of `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml` at the repo root | The Compose file, as a path inside the repo. |
+| `project` | the repo name, lowercased, other characters replaced by `-` | The Compose project name. Containers, networks and named volumes belong to it. |
+| `env` | none | Infisical secrets, written to `.env` next to the Compose file. Compose reads that file for `${VAR}` substitution. |
+| `env_files` | none | More secret files, as `path: infisical:/path/env`. For services with their own `env_file:`. Up to 16. |
+| `health` | none | An `http://` or `https://` URL that must return 2xx, or a shell command that must exit 0. |
+
+`ports`, `volumes`, `deploy` and `rollback` are rejected: put ports and volumes in the Compose file.
+
+Relative paths in the Compose file (build contexts, `env_file:`, `./config/app.toml`) resolve from the Compose file's directory, as when you run `docker compose` there by hand.
+
+### Adopting a running stack
+
+To take over a stack you already run by hand, set `project` to the name it runs under (`docker compose ls` shows it). The first deploy then updates those containers in place and keeps their named volumes. With a different project name you'd get a second copy of the stack, with empty volumes.
+
+## Steps
+
+```text
+clone  →  env  →  config  →  up  →  health
+```
+
+1. **Allowlist check.** Before any step, the agent checks this device's allowlist. If the repo isn't on it, the deploy fails and nothing runs.
+2. **clone.** The commit is fetched into a new directory (see [on-disk layout](#on-disk-layout)), a real shallow git checkout.
+3. **env.** Each secret source is fetched from Infisical and written to its file with mode 0600. Skipped when there is no `env` and no `env_files`.
+4. **config.** `docker compose config` validates the file and resolves it the way `up` will. The agent then checks [bind mounts](#data-and-bind-mounts). The resolved config holds your secrets, so it is never logged.
+5. **up.** `docker compose up -d --build --remove-orphans --wait` builds images that have a `build:` section, pulls missing images, and starts the stack. `--wait` waits until every service is running, or healthy if it has a `healthcheck:`. It has 5 minutes to get there, and the whole step has 30.
+6. **health.** Only if `health` is set. See [health checks](#health-checks).
+
+The exact command is:
+
+```bash
+docker compose -p <project> -f <checkout>/<file> --project-directory <dir of file> \
+  up -d --build --remove-orphans --wait --wait-timeout 300
+```
+
+Older Compose versions without `--wait` run plain `up -d`. Then the deploy is green once the containers start, unless you set `health`; the log warns about this.
+
+| What failed | Result |
+| --- | --- |
+| Allowlist, clone, env or config | Failed. Nothing changed on the device. |
+| up or health, and an earlier deploy exists | Rolled back, or failed if the rollback also failed |
+| up or health on the first deploy | Failed. The stack is left as `up` left it. |
+
+## Data and bind mounts
+
+Every deploy gets a fresh checkout, and old ones are deleted. Anything a container writes into the checkout is lost. So the config step rejects a bind mount whose source is inside the checkout:
+
+```yaml title="compose.yml"
+services:
+  app:
+    volumes:
+      - ./data:/data                        # rejected: lost on the next deploy
+      - ./config/app.toml:/etc/app.toml:ro  # fine: a file committed to the repo
+      - /srv/my-stack/data:/data            # fine: an absolute host path
+      - ${DATA_DIR}/uploads:/uploads        # fine: a path from an env variable
+      - dbdata:/var/lib/postgresql/data     # fine: a named volume
+volumes:
+  dbdata:
+```
+
+Allowed inside the checkout: single files committed to the repo, and the env files the agent writes. Directories are rejected even if committed, because containers often write into them. The same rule applies to top-level `configs:` and `secrets:` with `file:`.
+
+`DATA_DIR` can come from `env` (the `.env` file) like any other variable. Named volumes belong to the project, so they survive every deploy as long as `project` stays the same.
+
+## Health checks
+
+`health` is optional. Prefer a `healthcheck:` in the Compose file: `--wait` waits for it, and a failure there rolls back too.
+
+- **A URL**: `GET` every 2 seconds until one returns 2xx, for up to 60 seconds.
+- **A command**: run with `/bin/sh -c` in the Compose file's directory, every 2 seconds until it exits 0, for up to 60 seconds. It gets `COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`, `HOMELAB_SHA` and `HOMELAB_REPO`, so plain `docker compose` commands target the stack. It doesn't get the secrets. For example: `health: docker compose exec -T app ./healthcheck`.
+
+## Rollback
+
+If `up` or the health check fails, the agent brings the last successful deploy back up: it runs the same `up` command with that deploy's checkout, Compose file and project. It fetches that deploy's secrets from Infisical again first; if that fails it uses the env files still in that checkout, with a warning.
+
+- Rollback succeeds: the deploy is marked **rolled back**.
+- Rollback fails: the deploy is marked **failed**.
+- No earlier successful deploy on this device: **failed**, and nothing is stopped. The agent never runs `docker compose down`, because that could stop a stack you just adopted.
+
+The control plane's [rollback](/docs/cli#hl-rollback) and redeploy buttons queue a normal deploy of an older commit.
+
+If you change `project`, the old project's containers keep running. The log says so; stop them with `docker compose -p <old project> down`.
+
+## The allowlist
+
+The device's owner decides which repos may run `compose` and `native` deploys on it:
+
+```bash
+hl agent allow acme/my-stack   # one repo
+hl agent allow acme/*          # every repo of an owner
+hl agent list
+hl agent remove acme/my-stack
+```
+
+One list covers both templates. See [the allowlist](/docs/devices#the-allowlist).
+
+## Secrets
+
+The project is the Infisical project named after the repo, or the device's default project. See [Secrets with Infisical](/docs/secrets).
+
+Secrets are written to files inside the checkout, mode 0600, in directories only the agent's user can read. They stay there while the checkout is kept, and are deleted with it. A secret file never replaces a committed file: if the repo already has `.env` (or a path in `env_files`), the deploy fails. Move committed defaults into the Compose file's `environment:` or another file.
+
+## On-disk layout
+
+```text
+compose/
+  <owner>/<repo>/
+    41-3f9c2e1a7b4d/      checkout for deploy 41, with its env files
+    42-9f8e7d6c5b4a/
+state/
+  compose-<owner>-<repo>.json    current and previous: sha, checkout, file, project, secret sources
+```
+
+After each deploy the agent keeps the 5 newest checkouts of a repo plus the current and previous ones, and deletes older ones.
+
+## Limits
+
+- **One-shot services** (a migration that runs and exits) can fail `--wait`. Give them `restart: "no"` and make the services that need them depend on them with `condition: service_completed_successfully`.
+- **`:latest` tags are not re-pulled.** `up` pulls only missing images. Pin versions, and change the tag to upgrade.
+- **The control plane can't deploy itself** with this template yet: the agent that runs the deploy talks to the stack it would restart.
+- One device per service, as for every template.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| "not on this device's allowlist" | Run `hl agent allow owner/repo` on the device. |
+| "no Compose file at the repo root" | Commit one, or set `file`. |
+| "bind mount inside the checkout" | Use an absolute path, an env-variable path or a named volume. See [data and bind mounts](#data-and-bind-mounts). |
+| "the repo already has .env" | A committed file sits where a secret file goes. Remove it from git or use another path. |
+| "the Compose file is not valid" | Run `docker compose config` in the repo; the log has Compose's error. |
+| `up` fails with "unhealthy" | A `healthcheck:` failed within 5 minutes. Check `docker compose -p <project> logs` on the device. |

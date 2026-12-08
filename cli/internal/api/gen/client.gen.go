@@ -197,13 +197,16 @@ func (e StepStatus) Valid() bool {
 
 // Defines values for Template.
 const (
-	Docker Template = "docker"
-	Native Template = "native"
+	Compose Template = "compose"
+	Docker  Template = "docker"
+	Native  Template = "native"
 )
 
 // Valid indicates whether the value is a known member of the Template enum.
 func (e Template) Valid() bool {
 	switch e {
+	case Compose:
+		return true
 	case Docker:
 		return true
 	case Native:
@@ -421,9 +424,18 @@ type HomelabConfig struct {
 	// Env The parsed `env` field: where the device fetches secrets.
 	Env *EnvSource `json:"env,omitempty"`
 
-	// Health An http(s) URL, or (native only) a shell command run in the checkout.
+	// EnvFiles compose only: extra secret files to write into the checkout, keyed by repo-relative path.
+	EnvFiles map[string]EnvSource `json:"env_files,omitempty"`
+
+	// File compose only: the Compose file, a repo-relative path. Omitted means the first of compose.yml, compose.yaml, docker-compose.yml, docker-compose.yaml that exists.
+	File *string `json:"file,omitempty"`
+
+	// Health An http(s) URL, or (native and compose only) a shell command run in the checkout.
 	Health *string  `json:"health,omitempty"`
 	Ports  []string `json:"ports,omitempty"`
+
+	// Project compose only: the Compose project name. Omitted means the repo name, lowercased and sanitised.
+	Project *string `json:"project,omitempty"`
 
 	// Rollback native only: the rollback command, run after a failed deploy or health check. Omitted means none.
 	Rollback *string  `json:"rollback,omitempty"`

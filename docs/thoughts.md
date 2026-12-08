@@ -35,7 +35,7 @@ The default for anything that doesn't need the host.
 
 For services that need tmux, Bluetooth, Keychain or host tools.
 
-0. Refuse unless the repo is on the device's own allowlist (`agent.native.allow`).
+0. Refuse unless the repo is on the device's own allowlist (`agent.allow`, shared with `compose`).
 1. `git fetch` the commit into a fresh per-deploy checkout (a real git working tree).
 2. Run the repo's deploy command (`deploy`, default `deploy.sh`) in it, with the Infisical envs, `HOMELAB_*` variables and the login-shell `PATH`.
 3. Optional health check (a URL or a command).
@@ -50,16 +50,29 @@ The script owns activation. It follows the common release-script pattern (build,
 
 The full contract is in the native template docs.
 
+### `compose`
+
+For repos that bring their own Compose file (several containers, such as an app with its database). Gated by the same device allowlist as `native`, because a Compose file can mount host paths.
+
+0. Refuse unless the repo is on the device's allowlist.
+1. `git fetch` the commit into a fresh per-deploy checkout.
+2. Write `env` to the `.env` next to the Compose file, and any `env_files`, mode 0600, never over a committed file.
+3. `docker compose config`, and reject bind mounts into the checkout other than committed files (data there would be lost when the checkout is pruned).
+4. `docker compose -p <project> up -d --build --remove-orphans --wait`, then the optional health check.
+5. On failure, `up` the previous deploy's checkout again, with its secrets re-fetched.
+
+Self-deploying the control plane with `compose` is not supported for now.
+
 ### Later: `static`
 
-Build, then serve the files behind Caddy or Tailscale serve. This is the likely third template, but not for v1.
+Build, then serve the files behind Caddy or Tailscale serve. A likely next template, but not for v1.
 
 ## Repo config and secrets
 
 Each repo opts in with a `.homelab.yml` at its root. Repos without one are ignored.
 
 ```yaml
-template: docker            # docker | native
+template: docker            # docker | compose | native
 target: mini                # a device name, or a label like "linux"
 env: infisical:/my-bot/prod
 health: http://localhost:3000/health
@@ -76,7 +89,7 @@ To rotate a secret, change it in Infisical and redeploy. No commit is needed.
 Public and private repos share one system safely because of three rules:
 
 - **Only pushes to main deploy.** Pull requests and forks never trigger a job. This is the same trust boundary as Vercel.
-- **Templates are fixed.** A repo picks `docker` or `native` and fills in values. It can't add steps. The `native` template does run the repo's own `deploy.sh`, so only repos you control get the native template.
+- **Templates are fixed.** A repo picks `docker`, `compose` or `native` and fills in values. It can't add steps. `native` runs the repo's own `deploy.sh` and `compose` its own Compose file, so a device runs them only for repos on its own allowlist.
 - **Agents pull work.** Agents have no inbound ports. One Infisical identity per device limits the damage if a box is compromised.
 
 This is the reason not to use GitHub Actions self-hosted runners: a runner attached to a public repo can be reached by fork PR workflows.
@@ -87,7 +100,7 @@ This is the reason not to use GitHub Actions self-hosted runners: a runner attac
 - a GitHub App: push webhook in, commit status out
 - a job queue with history
 - an agent for macOS and Linux
-- the `docker` and `native` templates
+- the `docker`, `compose` and `native` templates
 - Infisical injection
 - health check and rollback
 - a CLI: `hl status`, `hl logs`, `hl redeploy`, `hl rollback`, `hl agent enroll`, each with `--json`
