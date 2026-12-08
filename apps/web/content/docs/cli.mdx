@@ -361,14 +361,16 @@ Store the device's Infisical Universal Auth credentials.
 hl agent infisical login \
   --client-id <client-id> \
   --client-secret <client-secret> \
-  --project-id <project-id>
+  [--project-id <project-id>]
 ```
+
+Each deploy reads secrets from the Infisical project named after its repo; see [Which project](/docs/secrets#which-project).
 
 | Flag | Description |
 | --- | --- |
 | `--client-id <id>` | The machine identity's client ID. Required. |
 | `--client-secret <secret>` | The machine identity's client secret. Also read from `$INFISICAL_CLIENT_SECRET`, or from stdin with `--client-secret -`, so it needn't be in shell history. |
-| `--project-id <id>` | The Infisical project the device reads secrets from. Required. |
+| `--project-id <id>` | Optional. A default project, used when no project the identity can access is named after the repo. |
 | `--site-url <url>` | The Infisical URL, for a self-hosted Infisical. Default `https://app.infisical.com`. |
 | `--no-verify` | Store the credentials without testing a login first. |
 

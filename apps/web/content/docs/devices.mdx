@@ -50,11 +50,10 @@ If any service on this device uses `env`, give the agent its Infisical machine i
 ```bash
 hl agent infisical login \
   --client-id <client-id> \
-  --client-secret <client-secret> \
-  --project-id <project-id>
+  --client-secret <client-secret>
 ```
 
-See [Secrets with Infisical](/docs/secrets#set-up-a-machine-identity) for creating the identity.
+Add the identity to the Infisical project of each repo this device deploys; each project is named after its repo. See [Secrets with Infisical](/docs/secrets#set-up-a-machine-identity) for creating the identity, and add `--project-id` only if you want a default project.
 
 ### 4. Run the agent
 
@@ -157,7 +156,7 @@ It's created by `hl login` and filled in by `hl agent enroll` and `hl agent infi
 | `agent.labels` | `hl agent enroll` | Sent with every heartbeat and authoritative: they replace the labels the control plane has. Edit here and restart the agent to change them. |
 | `agent.installationId` | `hl agent enroll` | The installation the device belongs to. |
 | `agent.agentToken` | `hl agent enroll` | The token the agent uses for heartbeats, claims and logs. |
-| `agent.infisical` | `hl agent infisical login` | The device's Infisical Universal Auth credentials and project. |
+| `agent.infisical` | `hl agent infisical login` | The device's Infisical Universal Auth credentials, and an optional default project (`projectId`), used when no project is named after the repo. |
 
 Change it through the commands above rather than by hand; `agent.labels` is the one key you edit directly. The agent reads it when it starts, so restart the agent after a change.
 

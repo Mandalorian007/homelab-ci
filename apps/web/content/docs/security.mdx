@@ -67,7 +67,8 @@ Manual deploys (redeploy and rollback) need push access to the repo.
 ### Agent → Infisical
 
 - Each device logs in with **its own** Infisical machine identity, whose credentials live only in the device config (mode `0600`).
-- The identity should only be able to read the environments and folders that device deploys. Use read-only roles.
+- Each deploy reads from the Infisical project named after its repo, chosen on the device. Add the identity only to the projects of the repos that device deploys, so membership limits what it can read.
+- The identity should only be able to read the environments and folders that device deploys. Use read-only roles, such as Viewer.
 
 ## What the control plane never sees
 

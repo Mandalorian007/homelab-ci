@@ -81,7 +81,7 @@ const env = field(
     })
     .transform((v) => parseEnvShorthand(v) as EnvSource)
     .optional(),
-  "Where the device fetches secrets from at deploy time, as `infisical:/<path>/<environment>`. `infisical:/my-bot/prod` reads secret path `/my-bot` in environment `prod`, using the device's own Infisical machine identity. The control plane stores only this path, never the values.",
+  "Where the device fetches secrets from at deploy time, as `infisical:/<path>/<environment>`. `infisical:/my-bot/prod` reads secret path `/my-bot` in environment `prod` of the Infisical project named after the repo, using the device's own Infisical machine identity. The control plane stores only this path, never the values.",
   {
     type: "string",
     default: "no secrets are injected",

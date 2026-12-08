@@ -34,9 +34,10 @@ const (
 	StepRollback = "rollback"
 )
 
-// SecretsFetcher fetches secrets from Infisical.
+// SecretsFetcher fetches secrets from Infisical. It picks the project for
+// repo (owner/name) itself and reports which one it used.
 type SecretsFetcher interface {
-	Fetch(ctx context.Context, creds infisical.Credentials, ref infisical.Ref) (map[string]string, error)
+	Fetch(ctx context.Context, creds infisical.Credentials, repo string, ref infisical.Ref) (map[string]string, infisical.Project, error)
 }
 
 // Executor runs the docker template.
@@ -76,7 +77,9 @@ var (
 	slugRe   = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
-func slug(s string) string { return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(s), "-"), "-") }
+func slug(s string) string {
+	return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(s), "-"), "-")
+}
 
 func newNames(dataDir, fullName, sha string) (*names, error) {
 	owner, repo, ok := strings.Cut(fullName, "/")
@@ -331,12 +334,21 @@ func (e *Executor) env(ctx context.Context, rep agent.Reporter, src api.EnvSourc
 		return errors.New("this device has no Infisical identity; run hl agent infisical login on it")
 	}
 	rep.Logf("fetching secrets from Infisical: path %s, environment %s", ref.Path, ref.Environment)
-	vals, err := e.Secrets.Fetch(ctx, *e.Infisical, ref)
+	vals, proj, err := e.Secrets.Fetch(ctx, *e.Infisical, n.owner+"/"+n.repo, ref)
 	if err != nil {
 		return err
 	}
 	for _, v := range vals {
 		rep.Mask(v)
+	}
+	if proj.Fallback {
+		label := proj.ID
+		if proj.Name != "" {
+			label = proj.Name + " (" + proj.ID + ")"
+		}
+		rep.Logf("no Infisical project is named %q; used this device's default project %s", n.repo, label)
+	} else {
+		rep.Logf("used Infisical project %s (%s), named after the repo", proj.Name, proj.ID)
 	}
 	content, skipped := RenderEnv(vals)
 	for _, k := range skipped {

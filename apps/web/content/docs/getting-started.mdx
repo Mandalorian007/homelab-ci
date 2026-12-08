@@ -121,13 +121,12 @@ This registers the device with the control plane and stores its agent token in t
 
 If you can access more than one installation, add `--installation <account-login>` to choose which one the device joins.
 
-If your services need secrets, give the device its Infisical machine identity now. See [Secrets with Infisical](/docs/secrets#set-up-a-machine-identity) for how to create one.
+If your services need secrets, give the device its Infisical machine identity now. See [Secrets with Infisical](/docs/secrets#set-up-a-machine-identity) for how to create one, and add it to the Infisical project named after each repo.
 
 ```bash
 hl agent infisical login \
   --client-id <client-id> \
-  --client-secret <client-secret> \
-  --project-id <project-id>
+  --client-secret <client-secret>
 ```
 
 Start the agent:

@@ -142,7 +142,7 @@ Templates and their settings are what people will ask about most, so the docs ar
 - `hl status`, `hl deploys <owner/repo>`, `hl logs <deploy-id> [-f]`, `hl redeploy <owner/repo>`, `hl rollback <owner/repo> [--sha]`, `hl devices`
 - `hl agent enroll --name mini --labels macos,arm64 [--installation <login>]`: uses the login session to call `POST /devices`, then stores the agent token.
 - `hl agent run`: heartbeat every 15 s, claim every 5 s, and run one job at a time.
-- `hl agent infisical login --client-id … --client-secret … --project-id …`: stores Universal Auth credentials locally.
+- `hl agent infisical login --client-id … --client-secret … [--project-id …]`: stores Universal Auth credentials locally. Each deploy uses the Infisical project named after its repo; `--project-id` is an optional fallback.
 - **Every command takes `--json`.** It prints machine-readable output to stdout, with errors as JSON on stderr and a non-zero exit code.
 
 ### Agent: `docker` template (milestone 1)

@@ -92,8 +92,11 @@ func (r *fakeReporter) Mask(v ...string) { r.masker.Add(v...) }
 
 type fakeSecrets struct{ vals map[string]string }
 
-func (f fakeSecrets) Fetch(context.Context, infisical.Credentials, infisical.Ref) (map[string]string, error) {
-	return f.vals, nil
+func (f fakeSecrets) Fetch(_ context.Context, _ infisical.Credentials, repo string, _ infisical.Ref) (map[string]string, infisical.Project, error) {
+	if repo != "Acme/My-Bot" {
+		return nil, infisical.Project{}, fmt.Errorf("unexpected repo %q", repo)
+	}
+	return f.vals, infisical.Project{ID: "proj-id", Name: "my-bot"}, nil
 }
 
 const (
@@ -195,6 +198,11 @@ func TestExecuteHappyPathStepOrder(t *testing.T) {
 	// Secrets are registered with the masker.
 	if got := rep.masker.Mask("x discord-secret-value ghs_jobtoken123"); strings.Contains(got, "secret") || strings.Contains(got, "jobtoken") {
 		t.Fatalf("not masked: %s", got)
+	}
+
+	// The deploy log names the Infisical project used.
+	if !strings.Contains(strings.Join(rep.logs, "\n"), "used Infisical project my-bot (proj-id)") {
+		t.Fatalf("project not logged: %v", rep.logs)
 	}
 
 	// State records the release.
@@ -363,18 +371,18 @@ func TestInvalidJobRejected(t *testing.T) {
 	e := newExec(t, &fakeRunner{}, nil)
 	mod := func(f func(j *api.AgentJob)) *api.AgentJob { j := job(sha1); f(j); return j }
 	for name, j := range map[string]*api.AgentJob{
-		"bad repo":          mod(func(j *api.AgentJob) { j.Repo = "../etc" }),
-		"bad sha":           mod(func(j *api.AgentJob) { j.Sha = "--upload-pack=evil" }),
-		"native template":   mod(func(j *api.AgentJob) { j.Config.Template = api.TemplateNative }),
-		"relative volume":   mod(func(j *api.AgentJob) { j.Config.Volumes = []string{"./data:/data"} }),
-		"host path volume":  mod(func(j *api.AgentJob) { j.Config.Volumes = []string{"/srv/media:/media:ro"} }),
-		"bad port":          mod(func(j *api.AgentJob) { j.Config.Ports = []string{"3000:3000\nprivileged: true"} }),
-		"bad health":        mod(func(j *api.AgentJob) { j.Config.Health = ptr("file:///etc/passwd") }),
-		"bad env provider":  mod(func(j *api.AgentJob) { j.Config.Env.Provider = "vault" }),
-		"bad env path":      mod(func(j *api.AgentJob) { j.Config.Env.Path = "/../x" }),
-		"clone url host":    mod(func(j *api.AgentJob) { j.CloneUrl = "http://github.com/Acme/My-Bot.git" }),
-		"clone url repo":    mod(func(j *api.AgentJob) { j.CloneUrl = "https://evil.example/other/repo.git" }),
-		"clone url creds":   mod(func(j *api.AgentJob) { j.CloneUrl = "https://u:p@github.com/Acme/My-Bot.git" }),
+		"bad repo":         mod(func(j *api.AgentJob) { j.Repo = "../etc" }),
+		"bad sha":          mod(func(j *api.AgentJob) { j.Sha = "--upload-pack=evil" }),
+		"native template":  mod(func(j *api.AgentJob) { j.Config.Template = api.TemplateNative }),
+		"relative volume":  mod(func(j *api.AgentJob) { j.Config.Volumes = []string{"./data:/data"} }),
+		"host path volume": mod(func(j *api.AgentJob) { j.Config.Volumes = []string{"/srv/media:/media:ro"} }),
+		"bad port":         mod(func(j *api.AgentJob) { j.Config.Ports = []string{"3000:3000\nprivileged: true"} }),
+		"bad health":       mod(func(j *api.AgentJob) { j.Config.Health = ptr("file:///etc/passwd") }),
+		"bad env provider": mod(func(j *api.AgentJob) { j.Config.Env.Provider = "vault" }),
+		"bad env path":     mod(func(j *api.AgentJob) { j.Config.Env.Path = "/../x" }),
+		"clone url host":   mod(func(j *api.AgentJob) { j.CloneUrl = "http://github.com/Acme/My-Bot.git" }),
+		"clone url repo":   mod(func(j *api.AgentJob) { j.CloneUrl = "https://evil.example/other/repo.git" }),
+		"clone url creds":  mod(func(j *api.AgentJob) { j.CloneUrl = "https://u:p@github.com/Acme/My-Bot.git" }),
 	} {
 		fr := &fakeRunner{}
 		e.Runner = fr

@@ -37,7 +37,7 @@ type InfisicalConfig struct {
 	SiteURL      string `json:"siteUrl,omitempty"`
 	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
-	ProjectID    string `json:"projectId"`
+	ProjectID    string `json:"projectId,omitempty"` // default project; optional
 }
 
 // DefaultInfisicalURL is used when no site URL is configured.

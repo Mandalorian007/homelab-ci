@@ -153,7 +153,10 @@ func (a *app) agentInfisicalLoginCmd() *cobra.Command {
 		Short: "Store this device's Infisical Universal Auth machine identity",
 		Long: "Store this device's Infisical Universal Auth machine identity in the local config (mode 0600).\n" +
 			"The client secret can come from --client-secret, $INFISICAL_CLIENT_SECRET, or stdin (--client-secret -),\n" +
-			"so it needn't appear in shell history.",
+			"so it needn't appear in shell history.\n\n" +
+			"Each deploy reads its secrets from the Infisical project named after the repo (case-insensitive),\n" +
+			"so add this identity to every such project (viewer is enough). --project-id is optional: it names\n" +
+			"a default project, used when no project is named after the repo.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if clientSecret == "" {
@@ -167,8 +170,8 @@ func (a *app) agentInfisicalLoginCmd() *cobra.Command {
 				}
 				clientSecret = strings.TrimSpace(line)
 			}
-			if clientID == "" || clientSecret == "" || projectID == "" {
-				return output.Errorf("usage", "--client-id, --client-secret and --project-id are required")
+			if clientID == "" || clientSecret == "" {
+				return output.Errorf("usage", "--client-id and --client-secret are required")
 			}
 			if siteURL == "" {
 				siteURL = config.DefaultInfisicalURL
@@ -189,13 +192,18 @@ func (a *app) agentInfisicalLoginCmd() *cobra.Command {
 			}
 			res := map[string]any{"siteUrl": creds.SiteURL, "clientId": clientID, "projectId": projectID, "verified": !noVerify}
 			return a.p.Result(res, func(w io.Writer) {
-				fmt.Fprintf(w, "✓ Stored the Infisical identity for project %s (%s)\n", projectID, creds.SiteURL)
+				fmt.Fprintf(w, "✓ Stored the Infisical identity (%s)\n", creds.SiteURL)
+				if projectID != "" {
+					fmt.Fprintf(w, "  Default project %s, used when no project is named after the repo\n", projectID)
+				} else {
+					fmt.Fprintln(w, "  Deploys use the project named after each repo; no default project")
+				}
 			})
 		},
 	}
 	cmd.Flags().StringVar(&clientID, "client-id", "", "Universal Auth client ID")
 	cmd.Flags().StringVar(&clientSecret, "client-secret", "", "Universal Auth client secret, or - to read it from stdin")
-	cmd.Flags().StringVar(&projectID, "project-id", "", "Infisical project (workspace) ID")
+	cmd.Flags().StringVar(&projectID, "project-id", "", "optional default Infisical project ID, used when no project is named after the repo")
 	cmd.Flags().StringVar(&siteURL, "site-url", "", "Infisical URL (default "+config.DefaultInfisicalURL+")")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "store without testing the login")
 	return cmd
