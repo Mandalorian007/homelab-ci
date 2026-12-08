@@ -1,0 +1,79 @@
+A repo opts in to homelab-ci by adding `.homelab.yml` at its root. Repos without the file are ignored.
+
+The file picks a [template](/docs/templates) and fills in its settings. It can't define commands or steps.
+
+<Callout title="Generated from the schema">
+The field table and the field details on this page are generated from the same schema the control plane uses to validate `.homelab.yml`. The two can't drift apart.
+</Callout>
+
+## Full example
+
+```yaml title=".homelab.yml"
+template: docker                         # docker | native
+target: mini                             # a device name or a label
+env: infisical:/api-service/prod         # optional: secrets from Infisical
+health: http://localhost:3000/health     # optional: HTTP health check
+ports: ["3000:3000"]                     # docker only, optional
+volumes: ["data:/app/data"]              # docker only, optional
+```
+
+The smallest valid file has two fields:
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+```
+
+## Fields
+
+<FieldTable />
+
+<FieldDetails />
+
+## When the file is read
+
+The control plane reads `.homelab.yml` **at the commit being deployed**, not from the latest `main`. So:
+
+- A change to `.homelab.yml` takes effect with the merge that contains it.
+- Each deploy stores the config it used. A rollback to an older commit uses that commit's config.
+- To stop deploying a repo, delete `.homelab.yml` and merge. Pushes without the file are ignored. The service that is already running stays as it is.
+
+Only pushes to the repo's default branch (normally `main`) are read. Other branches, tags, pull requests and forks are ignored.
+
+## Validation errors
+
+When `.homelab.yml` is invalid, nothing is deployed. The control plane creates a failed `homelab-ci` check run on the commit, and its summary explains what's wrong. Common causes:
+
+| Error | Cause and fix |
+| --- | --- |
+| `template` is not `docker` | The value is misspelled, or it is `native`, which is planned for milestone 2 and rejected until then. |
+| `target` is missing | Every config needs a target. Use a device name (see `hl devices`) or a label. |
+| `env` doesn't start with `infisical:` | Infisical is the only supported secrets source. Use `infisical:/path/environment`. |
+| `ports` or `volumes` is not a list | Write a YAML list, even for one entry: `ports: ["3000:3000"]`. |
+| `ports` entry isn't a string | Unquoted `3000:3000` can be read as a number by some YAML parsers. Always quote port mappings. |
+| `volumes` entry must be a named volume | Host paths such as `./data:/app/data` or `/srv/data:/data` are rejected, so a repo can't reach the device's filesystem. Use a name: `data:/app/data`. |
+| unknown field | Every key must be one of the fields above. A misspelled key (`volume:`, `healthcheck:`) is an error, not ignored. |
+
+## YAML tips
+
+- Quote port mappings: `"3000:3000"`, not `3000:3000`.
+- Lists can be written inline or as blocks. These are the same:
+
+```yaml
+ports: ["3000:3000", "9090:9090"]
+```
+
+```yaml
+ports:
+  - "3000:3000"
+  - "9090:9090"
+```
+
+- Comments start with `#` and are ignored.
+
+## Related
+
+- [How templates work](/docs/templates)
+- [The docker template](/docs/templates/docker): how `health`, `ports` and `volumes` behave on the device.
+- [Secrets with Infisical](/docs/secrets): how `env` maps to an Infisical project, environment and path.
+- [Devices and agents](/docs/devices#labels-and-targeting): how `target` picks a device.

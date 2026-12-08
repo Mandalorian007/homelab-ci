@@ -1,0 +1,109 @@
+homelab-ci deploys code onto machines in your home, often from a mix of public and private repos. This page describes what runs when, who can trigger it, where the trust boundaries are, and what the control plane never sees.
+
+## Summary
+
+- **Only a push to the default branch deploys.** Pull requests, forks, other branches and tags never do.
+- **Devices pull work.** No inbound ports are opened on any device.
+- **Repos choose a template; they can't define commands.** The template's steps are built into the agent.
+- **The control plane never sees secret values.** Each device fetches its own secrets from Infisical.
+- **Each device decides what may run natively** (milestone 2). The control plane can't override that.
+
+## What runs, and when
+
+A deploy starts only when all of these are true:
+
+1. The GitHub App is installed on the repo.
+2. A push lands on the repo's **default branch**.
+3. The commit contains a valid `.homelab.yml`.
+4. The webhook carries a valid signature.
+
+Then the agent on one matching device runs the template's fixed steps. For `docker`: clone the commit, `docker build` its `Dockerfile`, fetch secrets, `docker compose up`, check health.
+
+The code that runs is the code merged to the default branch, so **your branch protection is your deploy gate.** Whoever can merge to `main` can deploy to the target device. Require reviews and status checks on the default branch of every repo you deploy.
+
+Pull requests never deploy, including pull requests from forks. A fork can't make your devices build or run its code.
+
+Manual deploys (redeploy and rollback) need push access to the repo.
+
+## Trust boundaries
+
+```text
+ GitHub ──webhook (signed)──▶ control plane ◀──outbound HTTPS── agent on device ──▶ Infisical
+                                   ▲                                   │
+                     you (browser / hl, GitHub sign-in)        Docker on the device
+```
+
+### GitHub → control plane
+
+- The webhook endpoint verifies `X-Hub-Signature-256` with the App's webhook secret (`GITHUB_WEBHOOK_SECRET`). Unsigned or wrongly signed requests are rejected.
+- The control plane reads `.homelab.yml` at the pushed commit through the GitHub API, using the App's installation token.
+
+### People → control plane
+
+- Sign-in is GitHub only; there are no local passwords.
+- What you can see and do is decided by GitHub, per repo, using your own GitHub token:
+
+| Your GitHub access to the repo | What you can do |
+| --- | --- |
+| None | Nothing. The service isn't shown. |
+| Read | See the service, its deploys and its logs. |
+| Push (write) | Also redeploy and roll back. |
+
+- Permission checks are cached for about 60 seconds, so a change in GitHub takes up to a minute to apply.
+- The CLI uses the same checks: `hl` signs in through the web app with a device code and uses your session.
+- Devices belong to one installation. Only its owner can enroll or revoke devices: the account itself for a personal installation, or an active admin for an organization. Being able to read or push to the repos isn't enough.
+
+### Agent → control plane
+
+- Each device has its own agent token, shown once at enrollment and stored only on the device. The control plane stores a SHA-256 hash of it.
+- A device only receives deploys for repos in its own installation, and only those whose `target` matches its name or a label.
+- Revoking a device invalidates its token at once.
+
+### Agent → GitHub
+
+- For each job, the control plane gives the agent a short-lived GitHub installation token, **scoped to that one repo**, with `contents: read`. It's used to clone and then expires. Devices hold no long-lived GitHub credentials.
+- The agent never logs the clone URL, because it contains the token.
+
+### Agent → Infisical
+
+- Each device logs in with **its own** Infisical machine identity, whose credentials live only in the device config (mode `0600`).
+- The identity should only be able to read the environments and folders that device deploys. Use read-only roles.
+
+## What the control plane never sees
+
+| Data | Where it lives |
+| --- | --- |
+| Secret values | Infisical, and the device that fetched them. The control plane stores only the `env` string, such as `infisical:/my-bot/prod`. |
+| Infisical credentials | Only on the device. |
+| Agent tokens | Only on the device. The control plane keeps a hash. |
+| Your source code | Cloned on the device. The control plane only reads `.homelab.yml`. |
+| Docker images | Built and kept on the device. Nothing is pushed to a registry. |
+
+Secret values are also masked in deploy logs on the device, before a line is sent to the control plane. See [masking](/docs/secrets#masking).
+
+What the control plane does store: users and their GitHub tokens (for permission checks), installations, repos, devices, and deploys with their config, steps, status and masked logs.
+
+## Devices
+
+- **No inbound ports.** The agent makes outbound HTTPS requests only. You don't expose devices to the internet.
+- **Run the agent as a normal user**, not root. That user needs Docker access, which on most systems is root-equivalent on that machine. Use a device you're comfortable running your services on.
+- **Containers are your isolation boundary** for `docker` services. Don't add `privileged` settings or mount the Docker socket; the `docker` template doesn't offer them.
+- **Files with secrets** (`config.json`, each `.env`) are written with mode `0600`. Anyone who is root on the device, or the agent's user, can read them.
+
+### The native allowlist (milestone 2)
+
+The `native` template will run a repo's own `deploy.sh` on the host, with no container. Each device keeps a local allowlist of the repos or owners that may do that. The control plane can't change the list. Installing the GitHub App on a repo never gives it shell access to someone else's device. See [the native allowlist](/docs/devices#the-native-allowlist).
+
+## Running a shared control plane
+
+One control plane can serve several GitHub accounts and organizations, each through its own App installation. Their devices, repos and deploys are separated by installation.
+
+To limit which accounts can use your control plane, set `HOMELAB_ALLOWED_ACCOUNTS` to a comma-separated list of GitHub logins. Only installations on those accounts are served. See [Self-hosting](/docs/self-hosting#environment-variables).
+
+## Public repos
+
+A public repo can be deployed for your own use. Keep in mind:
+
+- The code, the `Dockerfile` and `.homelab.yml` are public, including the `target` name and the `env` path. Neither is a secret, but choose names you're happy to publish.
+- Secrets stay in Infisical, so a public repo never needs to contain one.
+- Anyone can open a pull request, but pull requests never deploy. Only what you merge does.

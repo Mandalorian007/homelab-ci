@@ -1,0 +1,416 @@
+`hl` is the homelab-ci command-line tool. The same binary is the CLI you use on your laptop and the agent that runs on each device.
+
+Every command can do what the web app does, with the same permission checks: you can see what your GitHub account can read, and you can redeploy or roll back where you have push access.
+
+## Install
+
+Prebuilt binaries aren't published yet. Build `hl` from the repo's `cli/` directory with Go:
+
+```bash
+git clone <homelab-ci repo URL> homelab-ci
+cd homelab-ci/cli
+go build -o hl ./cmd/hl
+sudo mv hl /usr/local/bin/
+```
+
+See [Getting started](/docs/getting-started#install-hl-and-log-in) for cross-compiling for another device.
+
+## Global behaviour
+
+### --json
+
+Every command takes `--json`:
+
+- Output goes to **stdout** as JSON instead of a table. Prompts and progress lines go to stderr, so stdout stays parseable.
+- Errors go to **stderr** as JSON, and the exit code is `1`.
+
+```bash
+hl status --json | jq '.[] | select(.state != "healthy")'
+```
+
+```json title="stderr"
+{
+  "error": {
+    "code": "not_logged_in",
+    "message": "not logged in: run hl login"
+  }
+}
+```
+
+Every error has this shape: a short machine-readable `code` and a human `message`. Errors from the API pass its code through (`not_found`, `forbidden`, `conflict`, ...); errors from the CLI itself use codes such as `usage`, `not_logged_in`, `no_server`, `not_enrolled` and `config`. Without `--json`, the error is printed to stderr as `error: <message>`.
+
+The JSON shapes below follow the API's OpenAPI spec (served at `/api/v1/openapi.json` on your control plane), which is the exact definition of every field. Nullable fields are always present, as `null` when unset.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `1` | The command failed. The error is on stderr. |
+
+### Configuration
+
+`hl` reads and writes `~/.config/homelab-ci/config.json` (mode `0600`). See [the agent config file](/docs/devices#the-agent-config-file).
+
+The control plane URL comes from `--server` (accepted by every command), then the `HL_SERVER` environment variable, then the `server` saved by `hl login`.
+
+## Account
+
+### hl login
+
+Sign in to a control plane.
+
+```bash
+hl login --server https://<your-host>
+```
+
+| Flag | Description |
+| --- | --- |
+| `--server <url>` | The control plane URL. Required the first time; after that, the stored server is used. |
+| `--no-browser` | Print the URL without opening a browser. |
+
+`hl login` uses a device code: it prints a code and a URL, and opens your browser. Approve the code in the web app at `/device`. The CLI waits until you approve or deny, then stores the session token.
+
+```text
+Open https://<your-host>/device?user_code=WXYZ-1234
+and confirm the code: WXYZ-1234
+Waiting for approval…
+✓ Logged in to https://<your-host> as @octocat
+```
+
+```json title="hl login --json"
+{
+  "server": "https://<your-host>",
+  "user": { "id": "...", "name": "The Octocat", "email": "octocat@example.com", "image": null, "githubLogin": "octocat" }
+}
+```
+
+With `--json`, the code and URL go to stderr. `user` is `null` if the CLI couldn't fetch it after signing in.
+
+### hl logout
+
+Delete the stored session token. The agent's device token is kept, so a running agent isn't affected.
+
+```bash
+hl logout
+```
+
+```json title="hl logout --json"
+{ "loggedOut": true }
+```
+
+### hl whoami
+
+Show the signed-in user and the installations they can access.
+
+```bash
+hl whoami
+```
+
+```text
+@octocat on https://<your-host>
+
+INSTALLATION  TYPE          ID
+octocat       User          1234567
+acme          Organization  7654321
+```
+
+```json title="hl whoami --json"
+{
+  "server": "https://<your-host>",
+  "user": { "id": "...", "name": "The Octocat", "email": "octocat@example.com", "image": null, "githubLogin": "octocat" },
+  "installations": [
+    { "id": 1234567, "accountLogin": "octocat", "accountType": "User" },
+    { "id": 7654321, "accountLogin": "acme", "accountType": "Organization" }
+  ]
+}
+```
+
+## Services and deploys
+
+### hl status
+
+List the services you can see, with their latest deploy.
+
+```bash
+hl status
+```
+
+```text
+SERVICE              DEVICE  VERSION  STATE        AGE
+acme/my-bot  mini    abc1234  healthy      2m
+acme/api-service     mini    9f8e7d6  rolled back  1d   (abc9990 health check failed: no 2xx response within 60s)
+```
+
+```json title="hl status --json"
+[
+  {
+    "service": "acme/api-service",
+    "template": "docker",
+    "target": "mini",
+    "device": "mini",
+    "version": "9f8e7d6...",
+    "state": "rolled_back",
+    "deployId": 43,
+    "sha": "abc9990...",
+    "updatedAt": "2026-01-01T12:01:10Z",
+    "error": "health check failed: no 2xx response within 60s"
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `service` | `owner/repo`. |
+| `template`, `target` | From the repo's current `.homelab.yml`. |
+| `device` | The device that ran the latest deploy. |
+| `version` | The sha of the current deploy: the last one that succeeded. |
+| `state` | The server's service state: `healthy`, `deploying`, `failed`, `rolled_back`, `cancelled` or `never_deployed`. |
+| `deployId`, `sha` | The latest deploy and its sha. |
+| `updatedAt` | When the latest deploy finished, or was created if it hasn't. |
+| `error` | The latest deploy's error. |
+
+`device`, `version`, `deployId`, `sha`, `updatedAt` and `error` are left out when they have no value, for example for a service that has never deployed.
+
+### hl deploys
+
+List recent deploys of one repo, newest first.
+
+```bash
+hl deploys acme/api-service
+```
+
+```text
+DEPLOY  SHA      STATUS       TRIGGER   DEVICE  AGE  DURATION  MESSAGE
+#43     abc9990  rolled_back  push      mini    1d   1m07s     Bump node to 22
+#42     9f8e7d6  succeeded    push      mini    2d   48s       Add /health
+#40     1a2b3c4  succeeded    rollback  mini    5d   52s       Fix startup crash
+```
+
+A bare repo name works too (`hl deploys api-service`) when it matches exactly one service.
+
+Each item is a deploy object, as returned by the API:
+
+```json title="hl deploys acme/api-service --json"
+[
+  {
+    "id": 43,
+    "repo": "acme/api-service",
+    "sha": "abc9990...",
+    "shortSha": "abc9990",
+    "ref": "refs/heads/main",
+    "commitMessage": "Bump node to 22",
+    "commitAuthor": "octocat",
+    "trigger": "push",
+    "triggeredBy": null,
+    "template": "docker",
+    "target": "mini",
+    "device": { "id": "3c1e9a4b-...", "name": "mini" },
+    "status": "rolled_back",
+    "steps": [
+      { "name": "clone", "status": "succeeded", "startedAt": "2026-01-01T12:00:03Z", "finishedAt": "2026-01-01T12:00:04Z" }
+    ],
+    "previousSha": "9f8e7d6...",
+    "error": "health check failed: no 2xx response within 60s",
+    "createdAt": "2026-01-01T12:00:00Z",
+    "startedAt": "2026-01-01T12:00:03Z",
+    "finishedAt": "2026-01-01T12:01:10Z",
+    "durationMs": 67000
+  }
+]
+```
+
+Deploy statuses: `queued`, `running`, `succeeded`, `failed`, `rolled_back`, `cancelled`. Triggers: `push`, `redeploy`, `rollback`. `device` is `null` until an agent claims the deploy.
+
+### hl logs
+
+Print a deploy's log.
+
+```bash
+hl logs 43
+hl logs 43 -f
+```
+
+| Flag | Description |
+| --- | --- |
+| `-f` | Follow: keep printing new lines until the deploy finishes. |
+
+Secret values are already masked by the agent, so they appear as `••••••`.
+
+With `--json`, the lines are printed as one JSON array. With `--json -f`, each line is printed as one JSON object per line (newline-delimited JSON) as it arrives. `stream` is `stdout`, `stderr` or `system` (the agent's own step messages).
+
+```json title="hl logs 43 --json"
+[
+  { "id": 9001, "ts": "2026-01-01T12:00:04Z", "stream": "stdout", "line": "[build] Step 1/8 : FROM node:22-alpine" },
+  { "id": 9002, "ts": "2026-01-01T12:00:05Z", "stream": "stdout", "line": "[build] Step 2/8 : WORKDIR /app" }
+]
+```
+
+```json title="hl logs 43 --json -f"
+{"id":9001,"line":"[build] Step 1/8 : FROM node:22-alpine","stream":"stdout","ts":"2026-01-01T12:00:04Z"}
+{"id":9002,"line":"[build] Step 2/8 : WORKDIR /app","stream":"stdout","ts":"2026-01-01T12:00:05Z"}
+```
+
+### hl redeploy
+
+Queue a new deploy of the commit from the latest successful deploy (if nothing has succeeded yet, the newest deploy). It runs the full template again, and fetches secrets fresh, so it's how you apply [rotated secrets](/docs/secrets#rotation). Requires push access to the repo.
+
+```bash
+hl redeploy acme/my-bot
+```
+
+```text
+Queued deploy #44 of acme/my-bot at abc1234.
+Follow it with: hl logs 44 -f
+```
+
+With `--json`, it prints the new deploy object (the same shape as an item of [`hl deploys --json`](#hl-deploys)), with `"status": "queued"` and `"trigger": "redeploy"`.
+
+### hl rollback
+
+Queue a deploy of an earlier commit. By default that's the previous successful deploy. Requires push access to the repo.
+
+```bash
+hl rollback acme/api-service
+hl rollback acme/api-service --sha 1a2b3c
+```
+
+| Flag | Description |
+| --- | --- |
+| `--sha <sha>` | Roll back to this commit instead of the previous successful one. It must be a commit that has deployed successfully before; a 7 to 40 character prefix works. |
+
+A rollback is a normal deploy of the older commit: it runs every step of the template, using the `.homelab.yml` from that commit. If it fails, the normal [rollback rules](/docs/templates/docker#rollback) apply.
+
+With `--json`, it prints the new deploy object, with `"status": "queued"` and `"trigger": "rollback"`.
+
+## Devices
+
+### hl devices
+
+List the devices in the installations you can access.
+
+```bash
+hl devices
+```
+
+```text
+DEVICE  STATE    LABELS              PLATFORM      VERSION  LAST SEEN
+mini    online   macos,arm64,docker  darwin/arm64  0.1.0    3s ago
+nuc     offline  linux,amd64         linux/amd64   0.1.0    2h ago
+```
+
+```json title="hl devices --json"
+[
+  {
+    "id": "3c1e9a4b-...",
+    "installationId": 7654321,
+    "installationLogin": "acme",
+    "name": "mini",
+    "labels": ["macos", "arm64", "docker"],
+    "platform": "darwin/arm64",
+    "agentVersion": "0.1.0",
+    "lastSeenAt": "2026-01-01T12:00:00Z",
+    "online": true,
+    "createdAt": "2025-12-01T09:00:00Z"
+  }
+]
+```
+
+A device is online when its agent has sent a heartbeat in the last 60 seconds. The labels are the ones the agent last sent: [the agent's config is authoritative](/docs/devices#labels-and-targeting).
+
+### hl devices rm
+
+Revoke a device's agent token and remove it. Only the installation's owner can do this (the account itself, or an org admin).
+
+```bash
+hl devices rm mini
+```
+
+The argument is a device name or ID. If several devices you can see share the name, pass the ID. With `--json`, it prints `{"deleted": <device>}`, where `<device>` is the removed device object, as in `hl devices --json`.
+
+## Agent
+
+These commands run on a device. See [Devices and agents](/docs/devices) for the full setup.
+
+### hl agent enroll
+
+Register this machine as a device and store its agent token. Requires `hl login` first.
+
+```bash
+hl agent enroll --name mini --labels macos,arm64,docker
+```
+
+| Flag | Description |
+| --- | --- |
+| `--name <name>` | Device name, unique within the installation. Defaults to the machine's short hostname. |
+| `--labels <a,b,c>` | Comma-separated labels. Optional. |
+| `--installation <login>` | The GitHub account or organization to enroll into. Needed when you can access more than one installation. |
+| `--force` | Enroll again when this machine is already enrolled, replacing the stored agent token. |
+
+Only the installation's owner can enroll devices: the account itself for a personal installation, or an org admin.
+
+With `--json`, it prints `{"device": <device>, "installation": <installation>}`: the new device object, as in [`hl devices --json`](#hl-devices), and the installation, as in `hl whoami --json`.
+
+The agent token is stored in the config file and isn't printed, even with `--json`.
+
+### hl agent infisical login
+
+Store the device's Infisical Universal Auth credentials.
+
+```bash
+hl agent infisical login \
+  --client-id <client-id> \
+  --client-secret <client-secret> \
+  --project-id <project-id>
+```
+
+| Flag | Description |
+| --- | --- |
+| `--client-id <id>` | The machine identity's client ID. Required. |
+| `--client-secret <secret>` | The machine identity's client secret. Also read from `$INFISICAL_CLIENT_SECRET`, or from stdin with `--client-secret -`, so it needn't be in shell history. |
+| `--project-id <id>` | The Infisical project the device reads secrets from. Required. |
+| `--site-url <url>` | The Infisical URL, for a self-hosted Infisical. Default `https://app.infisical.com`. |
+| `--no-verify` | Store the credentials without testing a login first. |
+
+```json title="hl agent infisical login --json"
+{ "siteUrl": "https://app.infisical.com", "clientId": "<client-id>", "projectId": "<project-id>", "verified": true }
+```
+
+The client secret is never printed.
+
+See [Secrets with Infisical](/docs/secrets).
+
+### hl agent run
+
+Run the agent in the foreground.
+
+```bash
+hl agent run
+```
+
+The agent:
+
+- sends a heartbeat every 15 seconds,
+- asks for a job every 5 seconds,
+- runs one job at a time, streaming its logs and step status to the control plane.
+
+The agent's own log goes to stderr as text; with `--json` it is NDJSON on stdout. The first SIGINT or SIGTERM stops claiming new jobs and lets the current one finish; a second one aborts it.
+
+It runs until stopped. Run it under launchd or systemd to keep it going; see [running as a service](/docs/devices#run-the-agent-as-a-service).
+
+## Scripting examples
+
+Wait for the latest deploy of a repo to finish, then fail if it didn't succeed:
+
+```bash
+id=$(hl deploys acme/api-service --json | jq -r '.[0].id')
+hl logs "$id" -f
+status=$(hl deploys acme/api-service --json | jq -r '.[0].status')
+[ "$status" = "succeeded" ] || { echo "deploy $id: $status"; exit 1; }
+```
+
+List offline devices:
+
+```bash
+hl devices --json | jq -r '.[] | select(.online | not) | .name'
+```

@@ -1,0 +1,19 @@
+# oapi-codegen config for the control-plane client.
+# Run from cli/: go generate ./internal/api
+# Paths are relative to cli/internal/api, where the go:generate directive lives.
+package: gen
+output: gen/client.gen.go
+generate:
+  models: true
+  client: true
+output-options:
+  # Pruning drops GitHubWebhookPayload (only used under `webhooks`) but keeps
+  # the webhook's request-body alias, which then doesn't compile; keep all
+  # component schemas instead.
+  skip-prune: true
+  # Inline schemas (AppendLogsRequest.lines[], Me.user) get named types, so
+  # internal/api can alias them.
+  generate-types-for-anonymous-schemas: true
+  # Optional arrays (ports, volumes, labels, steps) are plain slices, not
+  # *[]string; nil is left out of request bodies.
+  prefer-skip-optional-pointer-on-container-types: true

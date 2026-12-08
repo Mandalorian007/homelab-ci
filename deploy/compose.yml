@@ -1,0 +1,87 @@
+# Production stack for the homelab-ci control plane. See deploy/README.md.
+#
+#   infisical run --projectId <project-id> --env prod --path /apps/web -- \
+#     docker compose -f deploy/compose.yml up -d --build
+#
+# Required values come from the process environment (or a .env file next to
+# this file). Nothing publishes a host port: the only way in is the Tailscale
+# sidecar, which serves the app on the tailnet and funnels the webhook path.
+name: homelab-ci
+
+x-web-image: &web-image
+  image: homelab-ci-web:latest
+  build:
+    context: ../apps/web
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: homelab
+      POSTGRES_DB: homelab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (letters and digits only, e.g. openssl rand -hex 32)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U homelab -d homelab"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # One-shot: applies drizzle migrations, then exits. `web` waits for it.
+  migrate:
+    <<: *web-image
+    command: ["node", "migrate/migrate.mjs"]
+    environment:
+      DATABASE_URL: postgres://homelab:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/homelab
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  web:
+    <<: *web-image
+    environment:
+      DATABASE_URL: postgres://homelab:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/homelab
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET (openssl rand -base64 32)}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:?set BETTER_AUTH_URL to https://<ts-hostname>.<tailnet>.ts.net}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:?set GITHUB_APP_ID}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:?set GITHUB_APP_PRIVATE_KEY}
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:?set GITHUB_APP_CLIENT_ID}
+      GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:?set GITHUB_APP_CLIENT_SECRET}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set GITHUB_WEBHOOK_SECRET}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      HOMELAB_ALLOWED_ACCOUNTS: ${HOMELAB_ALLOWED_ACCOUNTS:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Joins the tailnet as its own node and proxies to web:3000 with
+  # `tailscale serve` (443, tailnet-only) and Funnel (8443, webhook path only).
+  # Userspace networking: no /dev/net/tun or NET_ADMIN needed.
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: ${TS_HOSTNAME:-homelab-ci}
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:-homelab-ci}
+      # Optional. Without it, open the login URL printed in `docker compose logs tailscale`.
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      # e.g. --advertise-tags=tag:homelab-ci (needs an auth key for that tag)
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./tailscale:/config:ro
+    depends_on:
+      - web
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  tailscale-state:

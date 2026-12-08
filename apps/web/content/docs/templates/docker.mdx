@@ -1,0 +1,429 @@
+The `docker` template builds your repo's `Dockerfile` on the target device and runs the image with Docker Compose. It checks that the new version is healthy, and puts the previous version back if it isn't.
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+env: infisical:/api-service/prod
+health: http://localhost:3000/health
+ports: ["3000:3000"]
+volumes: ["data:/app/data"]
+```
+
+## When to use it
+
+Use `docker` for anything that runs in a container: web services, APIs, bots, workers, small apps with a data directory. It is the default choice.
+
+Use [`native`](/docs/templates/native) instead (from milestone 2) when the service needs the host itself: tmux, Bluetooth, the macOS Keychain, or host command-line tools.
+
+### Requirements
+
+**In the repo:**
+
+- A `Dockerfile` at the repo root. The build context is the repo root.
+- `.homelab.yml` at the repo root with `template: docker`.
+
+**On the device:**
+
+- Docker with Compose v2 (`docker compose version` works). On macOS that's Docker Desktop, OrbStack or Colima; on Linux, Docker Engine with the Compose plugin.
+- The user that runs the agent can use Docker without `sudo`.
+- Outbound HTTPS to the control plane, `github.com`, Infisical (if `env` is set), and whatever registries your `Dockerfile` pulls base images from.
+
+## The steps
+
+Every deploy runs these five steps in order. Each step appears on the deploy page and in the GitHub check run while it runs.
+
+```text
+clone  →  build  →  env  →  up  →  health
+```
+
+Below, `<owner>` and `<repo>` are the GitHub owner and repo name, and `<sha>` is the full commit SHA being deployed. For `acme/api-service`, the image is `homelab/acme-api-service:<sha>` and the Compose project is `hl-acme-api-service`.
+
+### 1. clone
+
+The agent shallow-fetches exactly the commit being deployed into a fresh directory:
+
+```text
+~/.local/share/homelab-ci/work/<owner>/<repo>/<sha>
+```
+
+It authenticates with a short-lived GitHub token that the control plane hands out with the job. The token is scoped to this one repo with `contents: read`, so the device never holds a long-lived GitHub credential. The agent never logs the clone URL, because it contains the token.
+
+### 2. build
+
+```bash
+docker build -t homelab/<owner>-<repo>:<sha> .
+```
+
+The image is built on the target device, from the checkout above, and tagged with the commit SHA. Nothing is pushed to a registry: the image stays in the device's local Docker image store. This also means the image is built for the device's own CPU architecture.
+
+<Callout type="warning" title="Secrets aren't available during the build">
+The `env` step runs after `build`, so Infisical secrets are not passed to `docker build` as build arguments or files. Read secrets at runtime from environment variables instead.
+</Callout>
+
+### 3. env
+
+Skipped when `.homelab.yml` has no `env` field.
+
+When `env` is set, the agent:
+
+1. Logs in to Infisical with the device's own machine identity (Universal Auth).
+2. Fetches the secrets at the path and environment named in `env`, from the project configured on the device.
+3. Writes them to a `.env` file in the release directory, with file mode `0600`.
+4. Adds every secret value to the log masker, so a value that appears in any later log line is replaced before the line leaves the device.
+
+The control plane never sees the values. See [Secrets with Infisical](/docs/secrets) for the `env` syntax and how to set up the machine identity.
+
+### 4. up
+
+The agent writes a Compose file for the release, then starts it:
+
+```bash
+docker compose -p hl-<owner>-<repo> up -d
+```
+
+The generated `compose.yml` always has exactly one service. For the example at the top of this page it looks like this:
+
+```yaml title="compose.yml (generated)"
+services:
+  app:
+    image: homelab/acme-api-service:3f9c2e1d8b...
+    container_name: hl-acme-api-service
+    env_file: .env
+    ports:
+      - "3000:3000"
+    volumes:
+      - data:/app/data
+    restart: unless-stopped
+
+volumes:
+  data: {}
+```
+
+- `image` is the image built in the `build` step, pinned to the commit SHA.
+- `container_name` is fixed per repo, so there is never more than one container for a service.
+- `env_file` is present only when `env` is set.
+- `ports` and `volumes` are copied from `.homelab.yml`, and left out when you don't set them.
+- `restart: unless-stopped` brings the service back after a crash or a reboot of the device, without homelab-ci doing anything.
+
+Compose replaces the running container with one built from the new image. There's a short gap while the old container stops and the new one starts. homelab-ci doesn't do zero-downtime or blue-green deploys.
+
+### 5. health
+
+The agent decides whether the new version is healthy. There are two modes, depending on whether `health` is set.
+
+**With `health` (HTTP check).** The agent requests the URL from the device. The deploy is healthy as soon as the URL returns any `2xx` status. If it doesn't within **60 seconds** of `up`, the health step fails. Connection errors and non-`2xx` responses during those 60 seconds are retried, so a service that takes a few seconds to start is fine.
+
+```yaml
+health: http://localhost:3000/health
+```
+
+- The request is made by the agent **on the device**, not from inside the container. `localhost` means the device, so the port must be published with `ports`.
+- Your app must listen on `0.0.0.0` inside the container, not `127.0.0.1`, or the published port can't reach it.
+- Make the endpoint cheap and honest. Return `2xx` only when the service can do its job (for example, after it has connected to its database).
+
+**Without `health` ("still running" check).** The deploy is healthy if the container is **still running 20 seconds after `up`**. This is for services with no HTTP endpoint, such as bots and workers. It catches a service that crashes on start: a missing secret, a bad config, an import error.
+
+<Callout title="Which mode should I use?">
+Use an HTTP health check whenever the service has an HTTP port. "Still running" only proves the process didn't exit; an HTTP check proves it answers.
+</Callout>
+
+## Deploy outcomes
+
+| Status | Meaning | Check run |
+| --- | --- | --- |
+| `succeeded` | All five steps passed. The new version is running. | Success |
+| `failed` | A step before `up` failed. The previous version was never touched and is still running. | Failure, with the error in the summary |
+| `rolled_back` | `up` or `health` failed. The previous version was put back. | Failure, with the error in the summary |
+
+## Rollback
+
+The rule depends on where the deploy failed.
+
+**Failure before `up`** (in `clone`, `build` or `env`): the running container was never touched. The status is `failed` and the previous version keeps running. Nothing needs to be undone.
+
+**Failure from `up` onward** (in `up` or `health`): the new version may already have replaced the old one, so the agent puts the previous version back. It uses the previous commit's image and Compose file, which are still on the device, and runs `docker compose up -d` with them. The status is `rolled_back`.
+
+The previous version is the commit that was deployed before this one; the control plane sends its SHA with the job. The agent records the image and Compose file of each good release in a state file:
+
+```text
+~/.local/share/homelab-ci/state/<owner>-<repo>.json
+```
+
+Because the old image is still in the local image store, rolling back doesn't rebuild anything and doesn't need GitHub or Infisical to be reachable.
+
+<Callout type="warning" title="Rollback doesn't undo data changes">
+Rollback restores the previous image and Compose file. It doesn't restore volume contents. If the new version ran a database migration before failing its health check, the old version starts against the migrated data. Keep migrations backwards compatible, or run them in a separate, earlier release.
+</Callout>
+
+**The first deploy** of a repo to a device has no previous version. If it fails, the status is `failed` and there is nothing to roll back to.
+
+### Rolling back by hand
+
+Automatic rollback only covers a deploy that fails. To go back from a version that deployed fine but behaves badly, roll back from the service page in the web app, or use the CLI:
+
+```bash
+# back to the previous successful deploy
+hl rollback acme/api-service
+
+# or to a specific commit
+hl rollback acme/api-service --sha 9f8e7d6
+```
+
+A manual rollback queues a new deploy of the older commit. It runs the same steps with the `.homelab.yml` from that commit. You need push access to the repo. The commit must be one that has deployed successfully before; a 7 to 40 character SHA prefix is enough.
+
+## What's on the device
+
+```text
+~/.config/homelab-ci/
+  config.json                       server URL, tokens, Infisical settings (mode 0600)
+
+~/.local/share/homelab-ci/
+  work/<owner>/<repo>/<sha>/        one release directory per deployed commit
+    ...                             the repo checkout
+    .env                            secrets from Infisical (mode 0600), only if env is set
+    compose.yml                     the generated Compose file
+  state/<owner>-<repo>.json         the last good SHA, image and Compose file, used for rollback
+```
+
+In Docker:
+
+| Object | Name |
+| --- | --- |
+| Image | `homelab/<owner>-<repo>:<sha>`, one per deployed commit |
+| Compose project | `hl-<owner>-<repo>` |
+| Container | One per repo, with a fixed name |
+| Named volume | `hl-<owner>-<repo>_<name>` (Compose prefixes the project name) |
+
+You can inspect a service with normal Docker commands:
+
+```bash
+docker compose -p hl-acme-api-service ps
+docker compose -p hl-acme-api-service logs -f
+docker image ls homelab/acme-api-service
+```
+
+<Callout type="warning" title="Don't edit the generated files">
+Changes you make by hand to `compose.yml` or `.env` are replaced on the next deploy. Change `.homelab.yml` or the secrets in Infisical instead.
+</Callout>
+
+## Ports
+
+`ports` publishes container ports on the device. Each entry uses Docker Compose's short syntax, `"HOST:CONTAINER"`:
+
+```yaml
+ports: ["8080:3000"]   # device port 8080 → container port 3000
+```
+
+- Quote each entry so YAML reads it as a string.
+- Two services on one device can't publish the same host port. If the port is taken, `up` fails and the deploy rolls back.
+- Leave `ports` out for services that don't accept connections, such as bots and workers.
+- The `health` URL uses the **host** port: with `"8080:3000"`, use `http://localhost:8080/...`.
+
+## Volumes
+
+`volumes` mounts storage into the container. Each entry uses Docker Compose's short syntax, `NAME:CONTAINER_PATH`:
+
+```yaml
+volumes: ["data:/app/data"]
+```
+
+- A named volume (like `data`) is created by Compose the first time and kept after that. It survives new deploys, rollbacks, container restarts and device reboots.
+- Docker stores it as `hl-<owner>-<repo>_data`, so two repos can both use the name `data` without sharing it.
+- Everything outside a volume is thrown away when the container is replaced. If your service writes files it needs to keep (a SQLite database, uploads, a cache you don't want to rebuild), put them under a volume path.
+- homelab-ci doesn't back volumes up. Back up anything you can't rebuild yourself.
+- Only named volumes are allowed. Host bind mounts (`./data:/app/data`, `/srv/data:/data`) are rejected when the config is validated, so a repo can't read or write the device's own files.
+
+## Environment variables and secrets
+
+When `env` is set, every secret at that Infisical path and environment becomes an environment variable in the container, through the generated `.env` file and Compose's `env_file`.
+
+```yaml
+env: infisical:/api-service/prod
+```
+
+In Infisical, under the device's project, environment `prod`, path `/api-service`:
+
+```text
+DATABASE_URL = postgres://...
+SESSION_SECRET = ...
+```
+
+Inside the container:
+
+```bash
+echo "$DATABASE_URL"   # postgres://...
+```
+
+- Read secrets from the environment, not from command-line flags (anyone on the host can see flags with `ps`).
+- Values are fetched fresh on every deploy. To rotate a secret, change it in Infisical and redeploy; no commit is needed. See [rotation](/docs/secrets#rotation).
+- Non-secret settings can go in Infisical too, or be baked into the image with `ENV` in the `Dockerfile`.
+
+## One instance per service
+
+The `docker` template runs exactly one container per repo:
+
+- The Compose file has one service with a fixed `container_name`, and the Compose project is named after the repo, so a new deploy always replaces the old container.
+- The control plane never starts a second deploy of a repo while one is running. A new push waits in the queue until the current deploy finishes.
+- Each agent runs one deploy at a time.
+
+Each deploy goes to **one** device. If `target` is a label that several devices carry, whichever matching device asks for work first takes the deploy. That device then runs the service, and other devices keep whatever version they last ran. For a `docker` service, target a device name, or a label that only one device carries. See [labels and targeting](/docs/devices#labels-and-targeting).
+
+## Examples
+
+### A web service with a health URL
+
+`acme/api-service` is a Node.js API. It listens on port 3000 and has a `/health` endpoint that checks its database connection.
+
+```dockerfile title="Dockerfile"
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY . .
+ENV PORT=3000
+EXPOSE 3000
+CMD ["node", "server.js"]
+```
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+env: infisical:/api-service/prod
+health: http://localhost:3000/health
+ports: ["3000:3000"]
+```
+
+On merge, the device builds the image, writes `DATABASE_URL` and the other secrets to `.env`, starts the container with port 3000 published, and waits up to 60 seconds for `GET http://localhost:3000/health` to return `2xx`. If it never does, the previous version comes back and the commit gets a red check.
+
+Make sure the server binds to all interfaces inside the container:
+
+```js title="server.js"
+app.listen(process.env.PORT, "0.0.0.0");
+```
+
+### A bot with no HTTP endpoint
+
+`acme/my-bot` is a Discord bot. It opens an outbound connection to Discord and serves nothing, so it has no ports and no health URL.
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+env: infisical:/my-bot/prod
+```
+
+In Infisical, project of the device, environment `prod`, path `/my-bot`:
+
+```text
+DISCORD_TOKEN = ...
+```
+
+The deploy is healthy if the container is still running 20 seconds after `up`. If the bot exits on start, for example because `DISCORD_TOKEN` is missing or invalid, the health step fails and the previous version comes back. The token never appears in the logs: if the bot prints it, the agent masks it before the log line leaves the device.
+
+### A service with a volume
+
+`acme/notes` is a small web app that stores its data in a SQLite file at `/app/data/notes.db`.
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+health: http://localhost:8080/healthz
+ports: ["8080:8080"]
+volumes: ["data:/app/data"]
+```
+
+The database lives in the named volume `hl-acme-notes_data`, so it survives every deploy and rollback. Only the container is replaced. The app has no secrets, so `env` is left out and no `.env` file is written.
+
+To look at the data on the device:
+
+```bash
+docker volume inspect hl-acme-notes_data
+docker compose -p hl-acme-notes exec app ls -l /app/data
+```
+
+### A service on a dedicated device
+
+Give a device its own label and target the label. This keeps `.homelab.yml` the same if you later rename or replace the machine:
+
+```bash
+hl agent enroll --name nuc --labels linux,amd64,media
+```
+
+```yaml title=".homelab.yml"
+template: docker
+target: media
+ports: ["8096:8096"]
+volumes: ["config:/config", "cache:/cache"]
+health: http://localhost:8096/health
+```
+
+Make sure only one device carries the `media` label.
+
+## Troubleshooting
+
+Start with the deploy page (the **Details** link on the check run) or `hl logs <id>`. The failed step is marked, and its log lines are just above the error.
+
+### The deploy stays queued
+
+No online device has picked it up.
+
+- Run `hl devices` and check that a device whose **name** or **label** equals `target` is online. Matching is exact.
+- The device must belong to the same installation as the repo.
+- Check the agent is running on the device (`hl agent run`, or its launchd/systemd service).
+- A deploy of the same repo may still be running. The next one starts when it finishes.
+
+### clone fails
+
+- The App must still be installed on the repo, with **Contents: read** permission.
+- The device needs outbound HTTPS to `github.com`.
+- The commit must still exist. A force-push that removed it makes the clone fail.
+
+### build fails
+
+The log shows Docker's own build output.
+
+- There must be a `Dockerfile` at the repo root.
+- `Cannot connect to the Docker daemon`: Docker isn't running, or the agent's user can't reach it. When the agent runs as a service, it may not see the same Docker socket as your login shell (see [running as a service](/docs/devices#run-the-agent-as-a-service)).
+- `exec format error` at run time, or a base image without your architecture: the image is built for the device's CPU (often `arm64` on Apple silicon). Use multi-arch base images.
+- The build runs without secrets. A step that needs a token at build time fails; move it to runtime.
+
+### env fails
+
+- `hl agent infisical login` hasn't been run on the device, or its client secret has expired or been revoked.
+- The machine identity has no access to the project, environment or path in `env`. Check the identity's role in the Infisical project.
+- The path or environment is misspelled. `infisical:/my-bot/prod` means path `/my-bot` in environment `prod`. See [the env syntax](/docs/secrets#the-env-syntax).
+
+A failure here happens before `up`, so the running version is untouched.
+
+### up fails
+
+- `port is already allocated`: another container or process on the device uses that host port. Pick another host port, or stop the other service.
+- An invalid `ports` or `volumes` entry. The Compose error in the log names it.
+
+The deploy rolls back to the previous version.
+
+### health fails
+
+With an HTTP check:
+
+- The port isn't published. `health` is requested from the device, so the port in the URL must appear on the host side of `ports`.
+- The app listens on `127.0.0.1` inside the container. Make it listen on `0.0.0.0`.
+- The path is wrong, or it returns a redirect or `401`. Only `2xx` counts.
+- The app takes more than 60 seconds to become ready. Make startup faster, or make the health endpoint return `2xx` once the process can serve (and report deeper problems in your own monitoring).
+
+With "still running":
+
+- The container exited or kept restarting during the first 20 seconds. Check the app's own output in the log, or run `docker compose -p hl-<owner>-<repo> logs` on the device. A missing environment variable is the usual cause.
+
+The deploy rolls back to the previous version.
+
+### The status is rolled_back
+
+The new version failed in `up` or `health`, and the previous version is running again. The check run's summary has the error.
+
+Fix the cause and merge again. If the cause was outside the code (a port in use, a missing secret), fix it and push a new commit to deploy again; an empty commit works:
+
+```bash
+git commit --allow-empty -m "Redeploy" && git push
+```
+
+`hl redeploy` re-runs the commit of the latest successful deploy, which after a rollback is the previous version, not the one that failed.

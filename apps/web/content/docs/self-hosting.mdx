@@ -1,0 +1,329 @@
+The control plane is a Next.js web app with a Postgres database. You run your own copy, with your own GitHub App. This page covers what it needs, how to configure it, and how to upgrade it.
+
+## Requirements
+
+- A machine that can run Docker Compose. A small VPS, or a machine at home.
+- An HTTPS URL for it. Only the webhook path has to be public, so GitHub can deliver pushes. See [Networking](#networking) for Tailscale with Funnel, or a public reverse proxy.
+- Outbound HTTPS to `github.com` and `api.github.com`.
+- A GitHub App, created by you (below).
+
+Devices only need outbound HTTPS to the control plane, over the internet or over a tailnet.
+
+<Callout title="Can the control plane run on a device?">
+Yes. The control plane and an agent can run on the same machine. GitHub still needs to reach its webhook path; see [Networking](#networking).
+</Callout>
+
+## GitHub App
+
+Each control plane uses its own GitHub App. The App is how homelab-ci receives pushes, reads `.homelab.yml`, clones repos for deploys, reports check runs, and signs you in.
+
+### Settings
+
+| Setting | Value |
+| --- | --- |
+| Homepage URL | `https://<your-host>` |
+| Callback URL | `https://<your-host>/api/auth/callback/github` |
+| Request user authorization (OAuth) during installation | On |
+| Expire user authorization tokens | On |
+| Webhook | Active |
+| Webhook URL | `https://<your-host>/api/v1/webhooks/github` |
+| Webhook secret | A long random string. Also set as `GITHUB_WEBHOOK_SECRET`. |
+| Where can this GitHub App be installed? | Only on this account |
+
+### Permissions
+
+| Permission | Access | Why |
+| --- | --- | --- |
+| Repository → Checks | Read and write | Create and update the `homelab-ci` check run on each deployed commit. |
+| Repository → Contents | Read-only | Read `.homelab.yml` at the pushed commit, and clone the repo on the device during a deploy. |
+| Repository → Metadata | Read-only | Required by GitHub for every App. Lists the installation's repos. |
+| Organization → Members | Read-only | Check that someone adding or revoking a device in an organization's installation is an admin of that organization. |
+
+No account permissions are needed. Without **Members: read**, nobody can add devices to an organization installation; installations on a personal account don't need it.
+
+### Events
+
+| Event | Why |
+| --- | --- |
+| Push | A push to the default branch starts a deploy. |
+
+The webhook also receives `installation` and `installation_repositories` events, which GitHub sends to every App without a subscription. homelab-ci uses them to track which accounts and repos the App is installed on.
+
+### Values to copy
+
+After creating the App, collect:
+
+- the **App ID**,
+- the **Client ID**, and a new **client secret**,
+- a **private key** (a `.pem` file),
+- the **App slug** (the last part of the App's public URL, `https://github.com/apps/<slug>`).
+
+They go into the environment variables below. Never commit them.
+
+### Who can install it
+
+"Only on this account" keeps the App private to the account that created it. That's the right choice for one person or one organization.
+
+To let other accounts install it, make the App public and set `HOMELAB_ALLOWED_ACCOUNTS` to the accounts you want to serve. Each account's devices, repos and deploys are kept separate by installation.
+
+## Environment variables
+
+The production stack, [`deploy/compose.yml`](#run-with-docker-compose), reads these from the process environment, so you can start it under `infisical run`, or from `deploy/.env` (copied from `deploy/.env.example`). Compose stops with a message naming any required value that's missing. For local development, `apps/web/.env.example` is the list.
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `POSTGRES_PASSWORD` | Yes | The database password. Use letters and digits only, for example `openssl rand -hex 32`. Compose builds `DATABASE_URL` from it (`postgres://homelab:<password>@db:5432/homelab`). |
+| `DATABASE_URL` | Set by Compose | Postgres connection string. Only set it yourself when running the app outside `deploy/compose.yml`. |
+| `BETTER_AUTH_SECRET` | Yes | A long random string used to sign sessions. Generate one with `openssl rand -base64 32`. Changing it signs everyone out. |
+| `BETTER_AUTH_URL` | Yes | The public URL of the control plane, `https://<your-host>`, with no trailing slash. |
+| `GITHUB_APP_ID` | Yes | The App ID. |
+| `GITHUB_APP_SLUG` | Recommended | The App slug, used to link to the App's install page. If it's unset, the web app shows no install link. |
+| `GITHUB_APP_PRIVATE_KEY` | Yes | The contents of the App's private key `.pem`. |
+| `GITHUB_APP_CLIENT_ID` | Yes | The App's Client ID, used for GitHub sign-in. |
+| `GITHUB_APP_CLIENT_SECRET` | Yes | The App's client secret. |
+| `GITHUB_WEBHOOK_SECRET` | Yes | The webhook secret set on the App. Used to verify `X-Hub-Signature-256`. |
+| `HOMELAB_ALLOWED_ACCOUNTS` | No | Comma-separated GitHub logins, for example `octocat,acme`. When set, only installations on these accounts are served. When unset, every installation of the App is served. |
+
+| `TS_HOSTNAME` | No | The Tailscale node name. Default `homelab-ci`. |
+| `TS_AUTHKEY` | No | A Tailscale auth key. Without one, you log in once from the container logs. |
+| `TS_EXTRA_ARGS` | No | Extra `tailscale up` flags, for example `--advertise-tags=tag:homelab-ci`. |
+
+```bash title="deploy/.env"
+POSTGRES_PASSWORD=<letters and digits>
+BETTER_AUTH_SECRET=<random string>
+BETTER_AUTH_URL=https://<your-host>
+GITHUB_APP_ID=<app id>
+GITHUB_APP_SLUG=<app slug>
+GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----
+...
+-----END RSA PRIVATE KEY-----"
+GITHUB_APP_CLIENT_ID=<client id>
+GITHUB_APP_CLIENT_SECRET=<client secret>
+GITHUB_WEBHOOK_SECRET=<webhook secret>
+# HOMELAB_ALLOWED_ACCOUNTS=octocat,acme
+```
+
+<Callout type="warning" title="Keep .env out of git">
+`deploy/.env` is listed in `.gitignore`. Keep it that way, and store a copy of these values somewhere safe, such as your password manager or Infisical. With Infisical you don't need the file at all.
+</Callout>
+
+## Networking
+
+Three things need to reach the control plane:
+
+| Who | What | Needs to be public? |
+| --- | --- | --- |
+| You, in a browser or with `hl` | The web app, the API, and the GitHub sign-in callback | No |
+| Agents on your devices | The API | No |
+| GitHub | The webhook, `/api/v1/webhooks/github` | Yes |
+
+Only the webhook has to be reachable from the internet. It's verified with `X-Hub-Signature-256` against `GITHUB_WEBHOOK_SECRET`, so unsigned requests are rejected. The GitHub sign-in callback doesn't need to be public: GitHub redirects your browser to it, and your browser is on your own network.
+
+Choose one of these setups.
+
+### Option 1: Tailscale (recommended for home)
+
+The control plane joins your tailnet as its own node. Everything is tailnet-only except the webhook path, which is exposed with Tailscale Funnel.
+
+```text
+browser, hl, agents ──tailnet───▶ https://homelab-ci.<tailnet>.ts.net        (tailscale serve, :443)
+GitHub ─────────────internet────▶ https://homelab-ci.<tailnet>.ts.net:8443   (tailscale funnel, webhook path only)
+```
+
+- A Tailscale **sidecar container** runs next to the web app in Docker Compose and joins the tailnet as its own node, for example `homelab-ci.<tailnet>.ts.net`. Because it's a separate node, it doesn't collide with any `tailscale serve` setup the host already has.
+- `tailscale serve` on port **443** is tailnet-only. It carries the web UI, the API used by `hl` and the agents, and the GitHub sign-in callback.
+- `tailscale funnel` on port **8443** exposes **only** `/api/v1/webhooks/github` to the internet.
+- Agents reach the control plane over the tailnet, so devices still open no inbound ports. Every device that runs an agent must be on the tailnet.
+
+Funnel only allows ports 443, 8443 and 10000. Port 443 stays tailnet-only here, so the webhook uses 8443.
+
+The repo ships this setup in `deploy/`: [`deploy/compose.yml`](#run-with-docker-compose) runs the sidecar, and `deploy/tailscale/serve.json` is its serve config. `deploy/README.md` is the operator guide.
+
+#### 1. Allow Funnel for the node
+
+Turn on MagicDNS and HTTPS certificates for the tailnet (admin console, **DNS**). Funnel also needs the `funnel` node attribute in the tailnet policy file:
+
+- If you log the node in interactively (the default, below), it's owned by your user. New tailnets already grant `funnel` to `autogroup:member`; check your policy file has it.
+- If you join with an auth key for a tag, grant the attribute to the tag:
+
+```json title="Tailnet policy file (excerpt)"
+{
+  "tagOwners": {
+    "tag:homelab-ci": ["autogroup:admin"]
+  },
+  "nodeAttrs": [
+    { "target": ["tag:homelab-ci"], "attr": ["funnel"] }
+  ]
+}
+```
+
+Without the attribute, the tailnet-only port 443 still works; only the public webhook on 8443 is refused.
+
+#### 2. The serve config
+
+```json title="deploy/tailscale/serve.json"
+{
+  "TCP": {
+    "443": { "HTTPS": true },
+    "8443": { "HTTPS": true }
+  },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/": { "Proxy": "http://web:3000" }
+      }
+    },
+    "${TS_CERT_DOMAIN}:8443": {
+      "Handlers": {
+        "/api/v1/webhooks/github": { "Proxy": "http://web:3000/api/v1/webhooks/github" }
+      }
+    }
+  },
+  "AllowFunnel": {
+    "${TS_CERT_DOMAIN}:8443": true
+  }
+}
+```
+
+- The container replaces `${TS_CERT_DOMAIN}` with the node's full name.
+- `web:3000` is the web app's service name and port on the Compose network. The sidecar runs in userspace mode and dials it like any other container, so it needs no `/dev/net/tun` or `NET_ADMIN`.
+- On 8443 the only handler is mounted at the webhook path, and `AllowFunnel` is set only for 8443. Tailscale strips the mount point and appends what's left to the proxy URL's path, so the app receives exactly `/api/v1/webhooks/github`. Every other path on 8443 gets a 404 from Tailscale and never reaches the app.
+- Tailscale keeps the original `Host` header and sets `X-Forwarded-Proto: https` and `X-Forwarded-Host`. Sign-in callbacks and check-run links are built from `BETTER_AUTH_URL`, so set that to the tailnet URL (step 4).
+
+#### 3. Start it and log in
+
+```bash
+infisical run --projectId <project-id> --env prod --path /apps/web -- \
+  docker compose -f deploy/compose.yml up -d --build
+```
+
+Without `TS_AUTHKEY`, the sidecar prints a login URL. Open it once:
+
+```bash
+docker logs -f homelab-ci-tailscale-1
+```
+
+To join without a browser, create an auth key in the Tailscale admin console and set `TS_AUTHKEY` (and `TS_EXTRA_ARGS=--advertise-tags=tag:homelab-ci` for a tagged key) before the first start. The node's state is kept in the `tailscale-state` volume, so either way you only do this once.
+
+#### 4. Use the tailnet name everywhere
+
+With the default node name, `homelab-ci` (`TS_HOSTNAME`):
+
+| Setting | Value |
+| --- | --- |
+| `BETTER_AUTH_URL` | `https://homelab-ci.<tailnet>.ts.net` |
+| GitHub App: Homepage URL | `https://homelab-ci.<tailnet>.ts.net` |
+| GitHub App: Callback URL | `https://homelab-ci.<tailnet>.ts.net/api/auth/callback/github` |
+| GitHub App: Webhook URL | `https://homelab-ci.<tailnet>.ts.net:8443/api/v1/webhooks/github` |
+| `hl login --server` | `https://homelab-ci.<tailnet>.ts.net` |
+
+Check it from a device on the tailnet:
+
+```bash
+curl https://homelab-ci.<tailnet>.ts.net/api/v1/health
+```
+
+To test the public webhook path, open the GitHub App's settings, go to **Advanced → Recent Deliveries**, and redeliver a webhook. A `2xx` response means Funnel reaches the app.
+
+### Option 2: A public reverse proxy
+
+Run the control plane behind a reverse proxy (Caddy, nginx, Traefik) or a tunnel (such as Cloudflare Tunnel) that:
+
+- serves `https://<your-host>` with a valid certificate,
+- forwards every path, including `/api/v1/webhooks/github`, to the web app.
+
+The web UI and API are then reachable from the internet, behind GitHub sign-in. Agents need outbound HTTPS to `https://<your-host>`.
+
+If your proxy or tunnel can restrict paths, you can make only `/api/v1/webhooks/github` public and keep the rest on a private network, the same shape as Option 1.
+
+`deploy/compose.yml` publishes no host ports. For this option, add a small Compose override that publishes `web` on a port your proxy can reach (for example `127.0.0.1:3000:3000`), and don't start the `tailscale` service.
+
+In either option, `BETTER_AUTH_URL` must be the HTTPS URL that people and agents use, not the internal address.
+
+## Run with Docker Compose
+
+The production stack is `deploy/compose.yml`. It builds the image from `apps/web/Dockerfile` and runs four services, none of which publishes a host port:
+
+| Service | What it does |
+| --- | --- |
+| `db` | Postgres 17, data in the `pgdata` volume. |
+| `migrate` | Applies the database migrations, then exits. |
+| `web` | The web app on port 3000 inside the Compose network. Starts once `migrate` succeeds. |
+| `tailscale` | The sidecar from [Option 1](#option-1-tailscale-recommended-for-home). |
+
+```bash
+git clone <homelab-ci repo URL> homelab-ci
+cd homelab-ci
+infisical run --projectId <project-id> --env prod --path /apps/web -- \
+  docker compose -f deploy/compose.yml up -d --build
+```
+
+Without Infisical, copy `deploy/.env.example` to `deploy/.env`, fill it in, and run `docker compose -f deploy/compose.yml up -d --build`.
+
+Check it:
+
+```bash
+curl https://<your-host>/api/v1/health
+docker ps --filter label=com.docker.compose.project=homelab-ci
+docker logs -f homelab-ci-web-1
+```
+
+The Compose project is always named `homelab-ci`, so containers are `homelab-ci-<service>-1`. Other `docker compose -f deploy/compose.yml` commands need the same environment as `up`; plain `docker logs` and `docker exec` don't.
+
+Then open `https://<your-host>`, sign in with GitHub, and install the App. [Getting started](/docs/getting-started) continues from there.
+
+The repo-root `docker-compose.yml` is only a Postgres for local development.
+
+## API
+
+The control plane's API is under `/api/v1` and is described by an OpenAPI 3.1 spec:
+
+```bash
+curl https://<your-host>/api/v1/openapi.json
+```
+
+| Endpoint | Use |
+| --- | --- |
+| `GET /api/v1/health` | Health check for your monitoring or proxy. No sign-in needed. |
+| `GET /api/v1/openapi.json` | The API spec. The `hl` CLI is built from it. |
+
+## Backups
+
+Back up the Postgres database. It holds users, installations, devices and deploy history. Secrets aren't in it.
+
+```bash
+docker exec homelab-ci-db-1 pg_dump -U homelab homelab > homelab-$(date +%F).sql
+```
+
+If you lose the database, the services on your devices keep running. You'd sign in again, and re-enroll each device.
+
+## Upgrades
+
+To upgrade the control plane:
+
+1. Read the release notes for the new version.
+2. Back up the database.
+3. Pull and restart:
+
+```bash
+cd homelab-ci
+git pull
+infisical run --projectId <project-id> --env prod --path /apps/web -- \
+  docker compose -f deploy/compose.yml up -d --build
+```
+
+The `migrate` service runs before the new `web` container starts.
+
+4. Check `GET /api/v1/health` and the web app.
+
+To upgrade `hl` on each device, build the new binary, replace the old one, and restart the agent service:
+
+```bash
+# macOS
+launchctl kickstart -k gui/$(id -u)/dev.homelab-ci.agent
+
+# Linux
+sudo systemctl restart homelab-ci-agent
+```
+
+The agent reports its version with every heartbeat, so `hl devices` shows which devices are up to date. Upgrade the control plane before the agents.

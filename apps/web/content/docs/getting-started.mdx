@@ -1,0 +1,193 @@
+This guide takes you from nothing to a first deploy. At the end, merging to `main` on a repo builds and runs it on one of your machines, and GitHub shows a green `homelab-ci` check on the commit.
+
+It uses these example names. Replace them with your own:
+
+| Placeholder | Meaning |
+| --- | --- |
+| `<your-host>` | The HTTPS hostname of your control plane, for example `ci.example.com`, or `homelab-ci.<tailnet>.ts.net` [with Tailscale](/docs/self-hosting#option-1-tailscale-recommended-for-home) |
+| `mini` | The name you give your first device |
+| `acme/my-bot` | The repo you deploy |
+
+## Before you start
+
+You need:
+
+- **A server for the control plane** with Docker, reachable over HTTPS at `<your-host>`. GitHub must be able to reach it to deliver webhooks, and your devices must be able to reach it to pull jobs. A small VPS or a home machine behind a tunnel both work.
+- **A device to deploy to**, macOS or Linux, with Docker and Docker Compose v2 (`docker compose version` should work) and `git`. It only needs outbound HTTPS.
+- **A GitHub account or organization** that owns the repos you want to deploy.
+- **An Infisical project**, if your service needs secrets. You can skip this for a first test.
+
+<Callout type="tip" title="One machine is fine">
+The control plane and the agent can run on the same machine. Most people start that way and add devices later.
+</Callout>
+
+<Steps>
+
+### Create the GitHub App
+
+Every control plane uses its own GitHub App. Create one at **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App** (for an organization, use the organization's settings).
+
+| Setting | Value |
+| --- | --- |
+| Homepage URL | `https://<your-host>` |
+| Callback URL | `https://<your-host>/api/auth/callback/github` |
+| Request user authorization (OAuth) during installation | On |
+| Expire user authorization tokens | On |
+| Webhook URL | `https://<your-host>/api/v1/webhooks/github` |
+| Webhook secret | A long random string. Keep it for the next step. |
+| Repository permissions | **Checks**: Read and write. **Contents**: Read-only. **Metadata**: Read-only. |
+| Organization permissions | **Members**: Read-only. Needed only if you install the App on an organization. |
+| Account permissions | None |
+| Subscribe to events | **Push** |
+| Where can this GitHub App be installed? | Only on this account |
+
+After you create it, note the **App ID** and **Client ID**, generate a **client secret**, and generate and download a **private key**. These go into the control plane's environment. Never commit them.
+
+See [Self-hosting](/docs/self-hosting#github-app) for why each permission is needed.
+
+### Run the control plane
+
+Clone the homelab-ci repo on your server. The production stack is `deploy/compose.yml`: Postgres, a migration step, the web app, and a Tailscale sidecar. It reads its settings from the environment: a database password, an auth secret, your public URL, and the GitHub App values from the last step. [Self-hosting](/docs/self-hosting#environment-variables) lists every variable.
+
+Start it from the repo root, with the values in Infisical:
+
+```bash
+git clone <homelab-ci repo URL> homelab-ci
+cd homelab-ci
+infisical run --projectId <project-id> --env prod --path /apps/web -- \
+  docker compose -f deploy/compose.yml up -d --build
+```
+
+Or copy `deploy/.env.example` to `deploy/.env`, fill it in, and run `docker compose -f deploy/compose.yml up -d --build`. To put it on your tailnet and expose only the webhook, follow [Networking](/docs/self-hosting#networking).
+
+Check that it's up:
+
+```bash
+curl https://<your-host>/api/v1/health
+```
+
+### Sign in and install the App
+
+Open `https://<your-host>` and choose **Continue with GitHub**. homelab-ci has no passwords: your GitHub account is your identity.
+
+Then install the App on the account that owns your repos. Open the account menu and choose **Manage installations**, or go to the App's public page on GitHub and choose **Install**. Pick **All repositories** or **Only select repositories**.
+
+The installation is the unit of ownership. Repos and devices that belong to the same installation can deploy to each other. Nothing crosses installations.
+
+### Install `hl` and log in
+
+`hl` is a single binary. It is both the CLI you use from your laptop and the agent that runs on each device. Prebuilt downloads aren't published yet, so build it from the repo's `cli/` directory with Go 1.24 or later:
+
+```bash
+cd homelab-ci/cli
+go build -o hl ./cmd/hl
+sudo mv hl /usr/local/bin/
+```
+
+No Go installed? Build it in a container instead. Set `GOOS` and `GOARCH` for the machine that will run it (`darwin`/`linux`, `arm64`/`amd64`):
+
+```bash
+docker run --rm -v "$PWD":/src -w /src/cli \
+  -e GOOS=darwin -e GOARCH=arm64 \
+  golang:1.25 go build -o /src/hl ./cmd/hl
+```
+
+Log in. `hl` prints a code and opens your browser at `https://<your-host>/device`, where you confirm the code:
+
+```bash
+hl login --server https://<your-host>
+```
+
+```text
+Open https://<your-host>/device and enter the code: WXYZ-1234
+✓ Logged in as @you
+```
+
+`hl` saves the server URL and your session in `~/.config/homelab-ci/config.json`, with file mode `0600`.
+
+### Enroll a device
+
+On the device itself, install `hl`, log in as above, then enroll it:
+
+```bash
+hl agent enroll --name mini --labels macos,arm64
+```
+
+```text
+✓ Enrolled as "mini"  labels: [macos, arm64]
+```
+
+This registers the device with the control plane and stores its agent token in the device's config file. The token is shown and stored once; the control plane keeps only a hash of it.
+
+If you can access more than one installation, add `--installation <account-login>` to choose which one the device joins.
+
+If your services need secrets, give the device its Infisical machine identity now. See [Secrets with Infisical](/docs/secrets#set-up-a-machine-identity) for how to create one.
+
+```bash
+hl agent infisical login \
+  --client-id <client-id> \
+  --client-secret <client-secret> \
+  --project-id <project-id>
+```
+
+Start the agent:
+
+```bash
+hl agent run
+```
+
+The device shows as online on the **Devices** page within a few seconds. To keep the agent running after you log out or reboot, run it as a launchd or systemd service: see [Devices and agents](/docs/devices#run-the-agent-as-a-service).
+
+### Add `.homelab.yml` to a repo
+
+In `acme/my-bot`, make sure there is a `Dockerfile` at the repo root, then add `.homelab.yml` next to it:
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+```
+
+That's a complete config. Add fields as you need them:
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+env: infisical:/my-bot/prod        # secrets from Infisical
+health: http://localhost:3000/health    # wait for this URL to return 2xx
+ports: ["3000:3000"]                    # publish a port on the device
+```
+
+Every field is described in the [`.homelab.yml` reference](/docs/homelab-yml).
+
+### Merge to main
+
+Open a pull request with the file and merge it. Opening or updating the pull request does nothing; the merge is a push to the default branch, and that push deploys.
+
+Watch it happen in any of three places:
+
+- **GitHub:** the commit gets a `homelab-ci` check run. It moves from queued to in progress (showing the current step) to success. Its **Details** link opens the deploy page.
+- **The web app:** the **Services** page lists the repo, and the deploy page shows each step and the live logs.
+- **The CLI:**
+
+```bash
+hl status
+hl deploys acme/my-bot
+hl logs 1 -f
+```
+
+</Steps>
+
+## What's next
+
+- Learn exactly what the device does in [the docker template](/docs/templates/docker), including health checks and rollback.
+- Store your service's secrets in Infisical: [Secrets with Infisical](/docs/secrets).
+- Add more devices and target them by label: [Devices and agents](/docs/devices).
+
+## If the first deploy doesn't start
+
+| Symptom | Check |
+| --- | --- |
+| No check run on the commit | The commit is on the repo's default branch; `.homelab.yml` is at the repo root in that commit; the App is installed on the repo; recent deliveries on the App's **Advanced** settings page succeeded. |
+| Check run failed straight away | `.homelab.yml` is invalid. The check run's summary says which field. In milestone 1, `template: native` is rejected. |
+| Check run stays queued | No online device in the same installation matches `target`. Run `hl devices` and confirm the name or label, and that the agent is running. |
+| Deploy failed or rolled back | Open the deploy page or run `hl logs <id>`. See [Troubleshooting the docker template](/docs/templates/docker#troubleshooting). |

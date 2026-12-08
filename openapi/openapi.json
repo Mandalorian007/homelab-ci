@@ -1,0 +1,2034 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "homelab-ci API",
+    "version": "0.1.0",
+    "description": "The homelab-ci control plane API. Users authenticate with a Better Auth session (cookie or bearer token); agents with their `hlagent_` token."
+  },
+  "components": {
+    "securitySchemes": {
+      "userAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A Better Auth session token (from `hl login`'s device flow). Browsers use the session cookie instead."
+      },
+      "agentAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A device's agent token, `hlagent_…`, from `POST /devices`."
+      }
+    },
+    "schemas": {
+      "WebhookResult": {
+        "type": "object",
+        "properties": {
+          "handled": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "deployId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "handled",
+          "detail"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "example": "not_found"
+              },
+              "message": {
+                "type": "string",
+                "example": "service not found"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "GitHubWebhookPayload": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": {}
+      },
+      "Me": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "image": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "githubLogin": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "email",
+              "image",
+              "githubLogin"
+            ]
+          },
+          "installations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Installation"
+            }
+          },
+          "installUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "user",
+          "installations",
+          "installUrl"
+        ]
+      },
+      "Installation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "accountLogin": {
+            "type": "string"
+          },
+          "accountType": {
+            "type": "string",
+            "enum": [
+              "User",
+              "Organization"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "accountLogin",
+          "accountType"
+        ]
+      },
+      "Service": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "fullName": {
+            "type": "string",
+            "example": "octo/my-bot"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "installationId": {
+            "type": "integer"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "defaultBranch": {
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/Template"
+          },
+          "target": {
+            "type": "string"
+          },
+          "config": {
+            "$ref": "#/components/schemas/HomelabConfig"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ServiceState"
+          },
+          "latestDeploy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Deploy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currentDeploy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Deploy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "canDeploy": {
+            "type": "boolean",
+            "description": "The caller has push permission and may redeploy or roll back."
+          }
+        },
+        "required": [
+          "id",
+          "fullName",
+          "owner",
+          "name",
+          "installationId",
+          "private",
+          "defaultBranch",
+          "template",
+          "target",
+          "config",
+          "state",
+          "latestDeploy",
+          "currentDeploy",
+          "canDeploy"
+        ]
+      },
+      "Template": {
+        "type": "string",
+        "enum": [
+          "docker"
+        ]
+      },
+      "HomelabConfig": {
+        "type": "object",
+        "properties": {
+          "template": {
+            "$ref": "#/components/schemas/Template"
+          },
+          "target": {
+            "type": "string",
+            "example": "mini"
+          },
+          "env": {
+            "$ref": "#/components/schemas/EnvSource"
+          },
+          "health": {
+            "type": "string",
+            "example": "http://localhost:3000/health"
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "3000:3000"
+            ]
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "data:/app/data"
+            ]
+          }
+        },
+        "required": [
+          "template",
+          "target"
+        ],
+        "description": "A parsed and validated `.homelab.yml`."
+      },
+      "EnvSource": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "infisical"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "example": "/my-bot"
+          },
+          "environment": {
+            "type": "string",
+            "example": "prod"
+          }
+        },
+        "required": [
+          "provider",
+          "path",
+          "environment"
+        ],
+        "description": "The parsed `env` field: where the device fetches secrets."
+      },
+      "ServiceState": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "deploying",
+          "failed",
+          "rolled_back",
+          "cancelled",
+          "never_deployed"
+        ]
+      },
+      "Deploy": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "example": 42
+          },
+          "repo": {
+            "type": "string",
+            "example": "octo/my-bot"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "shortSha": {
+            "type": "string",
+            "example": "abc1234"
+          },
+          "ref": {
+            "type": "string",
+            "example": "refs/heads/main"
+          },
+          "commitMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commitAuthor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/DeployTrigger"
+          },
+          "triggeredBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "template": {
+            "$ref": "#/components/schemas/Template"
+          },
+          "target": {
+            "type": "string"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeployStatus"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeployStep"
+            }
+          },
+          "previousSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          },
+          "durationMs": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "sha",
+          "shortSha",
+          "ref",
+          "commitMessage",
+          "commitAuthor",
+          "trigger",
+          "triggeredBy",
+          "template",
+          "target",
+          "device",
+          "status",
+          "steps",
+          "previousSha",
+          "error",
+          "createdAt",
+          "startedAt",
+          "finishedAt",
+          "durationMs"
+        ]
+      },
+      "DeployTrigger": {
+        "type": "string",
+        "enum": [
+          "push",
+          "redeploy",
+          "rollback"
+        ]
+      },
+      "DeviceRef": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "DeployStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "rolled_back",
+          "cancelled"
+        ]
+      },
+      "DeployStep": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "build"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StepStatus"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ]
+      },
+      "StepStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "succeeded",
+          "failed",
+          "skipped"
+        ]
+      },
+      "ServiceDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "fullName": {
+            "type": "string",
+            "example": "octo/my-bot"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "installationId": {
+            "type": "integer"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "defaultBranch": {
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/Template"
+          },
+          "target": {
+            "type": "string"
+          },
+          "config": {
+            "$ref": "#/components/schemas/HomelabConfig"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ServiceState"
+          },
+          "latestDeploy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Deploy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currentDeploy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Deploy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "canDeploy": {
+            "type": "boolean",
+            "description": "The caller has push permission and may redeploy or roll back."
+          },
+          "deploys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Deploy"
+            }
+          },
+          "rollbackSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "fullName",
+          "owner",
+          "name",
+          "installationId",
+          "private",
+          "defaultBranch",
+          "template",
+          "target",
+          "config",
+          "state",
+          "latestDeploy",
+          "currentDeploy",
+          "canDeploy",
+          "deploys",
+          "rollbackSha"
+        ]
+      },
+      "RollbackRequest": {
+        "type": "object",
+        "properties": {
+          "sha": {
+            "type": "string",
+            "description": "A previously successful sha (7+ hex chars). Default: the previous successful sha."
+          }
+        }
+      },
+      "DeployLogs": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeployLogLine"
+            }
+          },
+          "nextAfter": {
+            "type": "integer"
+          },
+          "done": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "lines",
+          "nextAfter",
+          "done"
+        ]
+      },
+      "DeployLogLine": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          },
+          "stream": {
+            "$ref": "#/components/schemas/LogStream"
+          },
+          "line": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "ts",
+          "stream",
+          "line"
+        ]
+      },
+      "LogStream": {
+        "type": "string",
+        "enum": [
+          "stdout",
+          "stderr",
+          "system"
+        ]
+      },
+      "Device": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "installationId": {
+            "type": "integer"
+          },
+          "installationLogin": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "example": "mini"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "macos",
+              "arm64"
+            ]
+          },
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agentVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastSeenAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          }
+        },
+        "required": [
+          "id",
+          "installationId",
+          "installationLogin",
+          "name",
+          "labels",
+          "platform",
+          "agentVersion",
+          "lastSeenAt",
+          "online",
+          "createdAt"
+        ]
+      },
+      "CreatedDevice": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Device"
+          },
+          "agentToken": {
+            "type": "string",
+            "description": "`hlagent_…`. Shown once."
+          }
+        },
+        "required": [
+          "device",
+          "agentToken"
+        ]
+      },
+      "CreateDeviceRequest": {
+        "type": "object",
+        "properties": {
+          "installationId": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63,
+            "example": "mini"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 63
+            },
+            "maxItems": 20,
+            "example": [
+              "macos",
+              "arm64"
+            ]
+          }
+        },
+        "required": [
+          "installationId",
+          "name"
+        ]
+      },
+      "HeartbeatResponse": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The device's labels after this heartbeat."
+          },
+          "rejectedLabels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested labels that were dropped because another device in the installation has that name. The other labels are kept."
+          }
+        },
+        "required": [
+          "deviceId",
+          "name",
+          "labels",
+          "rejectedLabels"
+        ]
+      },
+      "HeartbeatRequest": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "platform": {
+            "type": "string",
+            "maxLength": 64,
+            "example": "darwin/arm64"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 63
+            },
+            "maxItems": 20
+          }
+        }
+      },
+      "AgentJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "config": {
+            "$ref": "#/components/schemas/HomelabConfig"
+          },
+          "previousSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/DeployTrigger"
+          },
+          "cloneToken": {
+            "type": "string",
+            "description": "Installation token for this repo only, contents:read, about 1 hour."
+          },
+          "cloneTokenExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-01T12:00:00.000Z"
+          },
+          "cloneUrl": {
+            "type": "string",
+            "example": "https://github.com/octo/my-bot.git"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "sha",
+          "ref",
+          "config",
+          "previousSha",
+          "trigger",
+          "cloneToken",
+          "cloneTokenExpiresAt",
+          "cloneUrl"
+        ]
+      },
+      "AppendLogsResponse": {
+        "type": "object",
+        "properties": {
+          "accepted": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accepted"
+        ]
+      },
+      "AppendLogsRequest": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ts": {
+                  "type": "string",
+                  "format": "date-time",
+                  "example": "2026-12-01T12:00:00.000Z"
+                },
+                "stream": {
+                  "$ref": "#/components/schemas/LogStream"
+                },
+                "line": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "stream",
+                "line"
+              ]
+            },
+            "maxItems": 1000
+          }
+        },
+        "required": [
+          "lines"
+        ]
+      },
+      "UpdateJobResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/DeployStatus"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "UpdateJobRequest": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "succeeded",
+              "failed",
+              "rolled_back",
+              "cancelled"
+            ]
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeployStep"
+            },
+            "maxItems": 50
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "version"
+        ]
+      }
+    },
+    "parameters": {}
+  },
+  "paths": {
+    "/api/v1/me": {
+      "get": {
+        "operationId": "getMe",
+        "tags": [
+          "users"
+        ],
+        "summary": "The signed-in user and the installations they can access",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The current user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services": {
+      "get": {
+        "operationId": "listServices",
+        "tags": [
+          "services"
+        ],
+        "summary": "Enabled repos visible to the user, each with its latest deploy",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Services",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Service"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{owner}/{repo}": {
+      "get": {
+        "operationId": "getService",
+        "tags": [
+          "services"
+        ],
+        "summary": "A service and its recent deploys",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "octo"
+            },
+            "required": true,
+            "name": "owner",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "my-bot"
+            },
+            "required": true,
+            "name": "repo",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{owner}/{repo}/redeploy": {
+      "post": {
+        "operationId": "redeployService",
+        "tags": [
+          "services"
+        ],
+        "summary": "Deploy the currently deployed sha again (needs push permission)",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "octo"
+            },
+            "required": true,
+            "name": "owner",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "my-bot"
+            },
+            "required": true,
+            "name": "repo",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The queued deploy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deploy"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{owner}/{repo}/rollback": {
+      "post": {
+        "operationId": "rollbackService",
+        "tags": [
+          "services"
+        ],
+        "summary": "Deploy an earlier successful sha (needs push permission)",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "octo"
+            },
+            "required": true,
+            "name": "owner",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "my-bot"
+            },
+            "required": true,
+            "name": "repo",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The queued deploy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deploy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/deploys/{id}": {
+      "get": {
+        "operationId": "getDeploy",
+        "tags": [
+          "deploys"
+        ],
+        "summary": "A deploy with its steps",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 42
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The deploy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deploy"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/deploys/{id}/logs": {
+      "get": {
+        "operationId": "getDeployLogs",
+        "tags": [
+          "deploys"
+        ],
+        "summary": "Log lines after a given line id, for polling",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 42
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Return lines with id greater than this."
+            },
+            "required": false,
+            "description": "Return lines with id greater than this.",
+            "name": "after",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Log lines, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeployLogs"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "operationId": "listDevices",
+        "tags": [
+          "devices"
+        ],
+        "summary": "Devices in the user's installations",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Device"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDevice",
+        "tags": [
+          "devices"
+        ],
+        "summary": "Enroll a device. The agent token is returned once.",
+        "description": "Only the installation's owner may enroll devices: the account itself for a user installation, an active org admin for an organization. A label may not equal another device's name in the installation, and the name may not equal another device's label (409).",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDeviceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new device and its agent token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedDevice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the installation's owner, or ownership couldn't be verified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}": {
+      "delete": {
+        "operationId": "deleteDevice",
+        "tags": [
+          "devices"
+        ],
+        "summary": "Revoke a device",
+        "description": "Only the installation's owner may revoke devices (see createDevice).",
+        "security": [
+          {
+            "userAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the installation's owner, or ownership couldn't be verified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/heartbeat": {
+      "post": {
+        "operationId": "agentHeartbeat",
+        "tags": [
+          "agent"
+        ],
+        "summary": "Report the agent is alive, with its version, platform and labels",
+        "security": [
+          {
+            "agentAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeartbeatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Acknowledged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/jobs/claim": {
+      "post": {
+        "operationId": "agentClaimJob",
+        "tags": [
+          "agent"
+        ],
+        "summary": "Claim the next queued deploy for this device",
+        "security": [
+          {
+            "agentAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A job, now running on this device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentJob"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No job available"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/jobs/{id}/logs": {
+      "post": {
+        "operationId": "agentAppendLogs",
+        "tags": [
+          "agent"
+        ],
+        "summary": "Append masked log lines to a job",
+        "security": [
+          {
+            "agentAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 42
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppendLogsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Lines stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppendLogsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/jobs/{id}": {
+      "patch": {
+        "operationId": "agentUpdateJob",
+        "tags": [
+          "agent"
+        ],
+        "summary": "Update a job's status, steps or error. Updates the GitHub check run.",
+        "security": [
+          {
+            "agentAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 42
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateJobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": [
+          "meta"
+        ],
+        "summary": "Liveness check",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "github": {
+      "post": {
+        "operationId": "githubWebhook",
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "GitHub App webhook, delivered to POST /api/v1/webhooks/github",
+        "description": "Verifies `X-Hub-Signature-256` against `GITHUB_WEBHOOK_SECRET`. Handles `installation`, `installation_repositories` and `push`. A push to the default branch with a valid `.homelab.yml` queues a deploy and creates a `homelab-ci` check run; an invalid file gets a failed check run. Every other ref is ignored.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "example": "push"
+            },
+            "required": true,
+            "name": "x-github-event",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "example": "sha256=…"
+            },
+            "required": true,
+            "name": "x-hub-signature-256",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "x-github-delivery",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The GitHub webhook payload for the event.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHubWebhookPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Processed (or deliberately ignored)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Webhook secret not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

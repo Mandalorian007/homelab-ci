@@ -1,0 +1,95 @@
+<Callout type="warning" title="Coming in milestone 2">
+The `native` template isn't available yet. Until it ships, a `.homelab.yml` with `template: native` is rejected and the commit gets a failed check run. This page describes the planned design so you can prepare a repo for it. Details may change before release.
+</Callout>
+
+The `native` template runs a service directly on the device, without a container. It checks out each commit into a fresh release directory, runs the repo's own `deploy.sh`, and switches to the new release only after it passes.
+
+## When to use it
+
+Use `native` when the service needs something a container can't reach:
+
+- tmux sessions on the host
+- Bluetooth or other local hardware
+- the macOS Keychain
+- command-line tools installed on the host
+
+Everything else should use [`docker`](/docs/templates/docker).
+
+Because `native` runs the repo's own script on the host, each device decides which repos may use it. See [the native allowlist](/docs/devices#the-native-allowlist).
+
+## Planned steps
+
+1. **Fetch.** `git fetch` the commit and check it out into a new release directory. The running release is not touched.
+2. **Run `deploy.sh`.** Run the repo's `deploy.sh` inside the new release directory, with the Infisical secrets from `env` in its environment.
+3. **Health check, then switch.** Run the health check. If it passes, point the `current` symlink at the new release and restart the service's launchd or systemd unit.
+4. **On failure,** the old release keeps running and the commit gets a red check.
+
+## Release directories
+
+Each deploy gets its own directory, and a `current` symlink points at the release that is live. The shape is:
+
+```text
+<service directory>/
+  releases/
+    9f8e7d6.../        previous release
+    3f9c2e1.../        new release, being built and tested
+  current -> releases/9f8e7d6.../
+```
+
+The launchd or systemd unit for the service runs from `current`. Switching releases is a symlink swap and a restart, so going back is the same operation in reverse.
+
+Keep data that must outlive a release (databases, caches, uploads) in a directory outside `releases/`, and point the service at it.
+
+The exact paths will be documented when the template ships.
+
+## The `deploy.sh` contract
+
+`native` runs one script from the repo: `deploy.sh`. The script must:
+
+- **Build and smoke-test inside the release directory.** Install dependencies, compile, and run a quick check that the build works, all in the current working directory.
+- **Exit non-zero on failure.** Any non-zero exit fails the deploy.
+- **Never touch the running version until it passes.** Don't stop the live service, edit files outside the release, or move the `current` symlink. The template does the switch.
+- **Print the version it deployed.** The last line of output names the version, for example `v1.4.2` or the commit SHA.
+
+Secrets arrive as environment variables. Read them from the environment; don't write them to files in the release unless the service needs them there, and never echo them.
+
+### Example
+
+A sketch of a `deploy.sh` for a Node.js service:
+
+```bash title="deploy.sh"
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Build inside the release directory (the current directory).
+npm ci
+npm run build
+
+# 2. Smoke-test the build without touching the running service.
+node dist/cli.js --version >/dev/null
+
+# 3. Print the version that was deployed.
+node -p "require('./package.json').version"
+```
+
+Note what it doesn't do: it doesn't restart anything, and it doesn't stop the old version. The template does that after the health check passes.
+
+## Example `.homelab.yml`
+
+```yaml title=".homelab.yml"
+template: native
+target: mini
+env: infisical:/host-tool/prod
+health: http://localhost:4000/health
+```
+
+`ports` and `volumes` don't apply to `native`: the service binds its own ports on the host and keeps its data wherever it's configured to.
+
+## Preparing a repo now
+
+You can get a repo ready before milestone 2:
+
+1. Write a `deploy.sh` that follows the contract above, and run it by hand in a fresh checkout to check it never touches the live install.
+2. Make the service read its configuration and tokens from environment variables, and move those values into Infisical.
+3. Add a health endpoint if the service has an HTTP port.
+4. Plan where its persistent data will live, outside the release directory.

@@ -1,0 +1,296 @@
+A device is a machine that runs deploys: a Mac mini, a Linux box, a spare laptop. Each device runs one **agent**, the `hl agent run` process, which asks the control plane for work and runs it.
+
+```text
+control plane  ←── heartbeat every 15 s ───  agent on "mini"
+               ←── claim a job every 5 s ──
+               ──── job: repo, sha, config ─→
+               ←── logs, step status ───────
+```
+
+The agent only makes outbound HTTPS requests. Nothing on the device listens for connections, so you don't open ports or set up port forwarding.
+
+## Enrollment
+
+Enrolling a device creates it in the control plane and gives the agent its own token.
+
+### 1. Sign in with the CLI
+
+On the device:
+
+```bash
+hl login --server https://<your-host>
+```
+
+`hl login` prints a short code and a URL, and opens your browser. Check that the code matches, approve it at `https://<your-host>/device`, and the CLI is signed in as you.
+
+On a device without a browser (over SSH, for example), open the printed URL on any other machine and enter the code there.
+
+### 2. Enroll
+
+```bash
+hl agent enroll --name mini --labels macos,arm64,docker
+```
+
+```text
+✓ Enrolled as "mini"  labels: [macos, arm64, docker]
+```
+
+- `--name` is the device name. It must be unique within the installation.
+- `--labels` is a comma-separated list. It can be empty.
+- `--installation <login>` picks the GitHub account or organization the device belongs to. You only need it when you can access more than one installation; `hl` asks you to pass it if it's ambiguous.
+
+The command calls the control plane with your login session and stores the device ID and agent token it gets back in the device config. The agent token is shown only once and is stored only on the device; the control plane keeps a hash of it.
+
+Only the installation's owner can enroll or revoke devices: for a personal account, that account itself; for an organization, an active admin of the organization. Others get a 403, even if they can read the repos.
+
+### 3. Connect Infisical
+
+If any service on this device uses `env`, give the agent its Infisical machine identity:
+
+```bash
+hl agent infisical login \
+  --client-id <client-id> \
+  --client-secret <client-secret> \
+  --project-id <project-id>
+```
+
+See [Secrets with Infisical](/docs/secrets#set-up-a-machine-identity) for creating the identity.
+
+### 4. Run the agent
+
+```bash
+hl agent run
+```
+
+The device shows as **online** on the Devices page within a few seconds. To keep it running across logouts and reboots, [run it as a service](#run-the-agent-as-a-service).
+
+The web app's Devices page has an **Add a device** button that shows these same steps.
+
+## Labels and targeting
+
+`target` in `.homelab.yml` chooses where a service deploys. It matches a device in the repo's installation whose **name** equals `target`, or which carries `target` as a **label**.
+
+```yaml
+target: mini     # the device named "mini", or any device labelled "mini"
+target: linux    # any device labelled "linux"
+```
+
+Matching is exact and case-sensitive. There are no wildcards or expressions.
+
+How a deploy is picked up:
+
+1. A push creates a queued deploy with the repo's `target`.
+2. Each online agent asks for work every 5 seconds.
+3. The control plane hands an agent the **oldest** queued deploy in its installation whose `target` matches the device's name or one of its labels, skipping any repo that already has a deploy running.
+4. That one device runs the deploy. A deploy never runs on two devices.
+
+<Callout type="warning" title="A label shared by several devices">
+If several online devices carry the label in `target`, whichever asks first gets the deploy. Successive deploys of the same repo can land on different devices, each running its own copy. For a service that should run in one place, target a device name, or a label only one device has.
+</Callout>
+
+Useful labelling patterns:
+
+| Label | Use |
+| --- | --- |
+| `macos`, `linux` | The operating system. |
+| `arm64`, `amd64` | The CPU architecture, which the image is built for. |
+| `docker` | The device has Docker. |
+| A role: `media`, `bots`, `home` | Target the role, so moving a service means moving a label, not editing repos. |
+
+Labels are set with `--labels` at enrollment and stored in the device's [config file](#the-agent-config-file). A label can't be the name of another device in the same installation, and a new device can't be named after an existing label (the API returns 409), so a target always means what it says. If the agent reports such a label later, the control plane drops it, keeps the rest, and the agent logs a warning.
+
+**The agent's labels are authoritative.** Every heartbeat sends the labels from the agent's config file, and the control plane replaces the device's labels with them. To change a device's labels, edit `agent.labels` in its config and restart the agent; a change made anywhere else is overwritten by the next heartbeat. An agent whose config has no labels leaves the stored ones alone.
+
+### Device status
+
+| Status | Meaning |
+| --- | --- |
+| Online | The agent sent a heartbeat in the last 60 seconds. |
+| Offline | No heartbeat for 60 seconds or more. Queued deploys for it wait until it's back. |
+
+```bash
+hl devices
+```
+
+```text
+DEVICE  STATE   LABELS              PLATFORM      VERSION  LAST SEEN
+mini    online  macos,arm64,docker  darwin/arm64  0.1.0    3s ago
+nuc     online  linux,amd64,media   linux/amd64   0.1.0    9s ago
+```
+
+## The agent config file
+
+The CLI and the agent share one file:
+
+```text
+~/.config/homelab-ci/config.json
+```
+
+It's created by `hl login` and filled in by `hl agent enroll` and `hl agent infisical login`. It's written with mode `0600`, so only its owner can read it.
+
+```json title="~/.config/homelab-ci/config.json"
+{
+  "server": "https://<your-host>",
+  "token": "<user session token>",
+  "agent": {
+    "deviceId": "3c1e9a4b-...",
+    "name": "mini",
+    "labels": ["macos", "arm64", "docker"],
+    "installationId": 1234567,
+    "agentToken": "hlagent_...",
+    "infisical": {
+      "siteUrl": "https://app.infisical.com",
+      "clientId": "<client-id>",
+      "clientSecret": "<client-secret>",
+      "projectId": "<project-id>"
+    }
+  }
+}
+```
+
+| Key | Set by | Purpose |
+| --- | --- | --- |
+| `server` | `hl login --server` | The control plane URL. |
+| `token` | `hl login` | Your user session, for CLI commands. Removed by `hl logout`. |
+| `agent.deviceId` | `hl agent enroll` | This device's ID. |
+| `agent.name` | `hl agent enroll` | This device's name. |
+| `agent.labels` | `hl agent enroll` | Sent with every heartbeat and authoritative: they replace the labels the control plane has. Edit here and restart the agent to change them. |
+| `agent.installationId` | `hl agent enroll` | The installation the device belongs to. |
+| `agent.agentToken` | `hl agent enroll` | The token the agent uses for heartbeats, claims and logs. |
+| `agent.infisical` | `hl agent infisical login` | The device's Infisical Universal Auth credentials and project. |
+
+Change it through the commands above rather than by hand; `agent.labels` is the one key you edit directly. The agent reads it when it starts, so restart the agent after a change.
+
+<Callout type="warning" title="Treat this file as a password">
+It holds tokens that let anyone act as this device and as you. Don't copy it between devices, commit it, or back it up somewhere shared.
+</Callout>
+
+The agent's other files live under `~/.local/share/homelab-ci/`. See [what's on the device](/docs/templates/docker#whats-on-the-device).
+
+## Run the agent as a service
+
+Run the agent under the same user that ran `hl login` and `hl agent enroll`, so it finds the same config file and Docker access.
+
+### macOS (launchd)
+
+Save as `~/Library/LaunchAgents/dev.homelab-ci.agent.plist`, replacing `<user>` and the path to `hl`:
+
+```xml title="~/Library/LaunchAgents/dev.homelab-ci.agent.plist"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.homelab-ci.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/hl</string>
+    <string>agent</string>
+    <string>run</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/<user>/Library/Logs/homelab-ci-agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/<user>/Library/Logs/homelab-ci-agent.log</string>
+</dict>
+</plist>
+```
+
+Load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.homelab-ci.agent.plist
+```
+
+Restart it after an upgrade or a config change:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/dev.homelab-ci.agent
+```
+
+Stop and unload it:
+
+```bash
+launchctl bootout gui/$(id -u)/dev.homelab-ci.agent
+```
+
+- launchd starts services with a minimal `PATH`. Include the directories that hold `docker` and `git`, as above.
+- A LaunchAgent runs when the user is logged in. On a headless Mac mini, turn on automatic login for that user so the agent (and Docker Desktop, if you use it) start after a reboot.
+
+### Linux (systemd)
+
+Save as `/etc/systemd/system/homelab-ci-agent.service`, replacing `<user>`:
+
+```ini title="/etc/systemd/system/homelab-ci-agent.service"
+[Unit]
+Description=homelab-ci agent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=<user>
+ExecStart=/usr/local/bin/hl agent run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and start it:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now homelab-ci-agent
+```
+
+Follow its output, and restart it after an upgrade:
+
+```bash
+journalctl -u homelab-ci-agent -f
+sudo systemctl restart homelab-ci-agent
+```
+
+- `User=` must be a user in the `docker` group, or Docker commands fail with a permission error.
+- systemd sets `HOME` from `User=`, so the agent finds `~/.config/homelab-ci/config.json` in that user's home.
+
+## Revoking a device
+
+Revoke a device when it's retired or lost. Revoking goes through the API with your session token (the device ID is in `hl devices --json`):
+
+```bash
+curl -X DELETE https://<your-host>/api/v1/devices/<device-id> \
+  -H "Authorization: Bearer <session token>"
+```
+
+Revoking deletes the device and invalidates its agent token at once. The agent can no longer heartbeat or claim work. Services already running on the device keep running; homelab-ci just stops deploying to it.
+
+After revoking:
+
+1. Revoke the device's Infisical machine identity (or its client secret) in Infisical.
+2. On the device, stop the agent service and delete `~/.config/homelab-ci/config.json`.
+
+## The native allowlist
+
+<Callout title="Coming in milestone 2">
+The [`native` template](/docs/templates/native) and its allowlist ship in milestone 2. This section describes the planned design.
+</Callout>
+
+`native` runs a repo's own `deploy.sh` directly on the host, so each device keeps a **local** list of the repos or GitHub owners that may run `native` on it.
+
+- The list lives on the device, in the agent's configuration. The control plane can't change it.
+- A `native` deploy for a repo that isn't on the list fails on the device without running anything.
+- `docker` deploys don't use the list.
+
+This is what keeps a shared or public control plane safe: installing the GitHub App on a repo never gives that repo shell access to someone else's device. Only the device's owner can grant it.
+
+The exact format and commands will be documented when the template ships.

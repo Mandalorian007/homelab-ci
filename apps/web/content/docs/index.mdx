@@ -1,0 +1,68 @@
+homelab-ci deploys your services to machines you own. You merge to `main`, and the right device at home builds and runs the new version. GitHub shows the result as a check run on the commit.
+
+It is built for a small fleet: a Mac mini, a Linux box, a NUC. It is self-hosted and open source. You run one control plane, install your own GitHub App, and enroll your devices.
+
+## How a deploy works
+
+```text
+ you            GitHub                 control plane               device (agent)
+ ───            ──────                 ─────────────               ──────────────
+ merge PR ───▶  push to main ──────▶   reads .homelab.yml
+                ◐ homelab-ci: queued ◀ queues a deploy
+                                       job waits     ◀───────────  agent asks for work
+                ◐ in progress  ◀─────────────────────────────────  clone, build, env, up
+                ◐ health       ◀─────────────────────────────────  health check
+                ✓ success      ◀─────────────────────────────────  done
+```
+
+1. A repo opts in by adding a `.homelab.yml` file at its root.
+2. When a commit lands on the repo's default branch, GitHub sends a `push` webhook to the control plane.
+3. The control plane reads `.homelab.yml` at that commit, queues a deploy, and creates a check run named `homelab-ci` on the commit.
+4. The agent on a matching device asks the control plane for work, claims the deploy, and runs the steps of the repo's template.
+5. The agent streams logs and step status back. The check run turns green on success and red on failure. Its **Details** link opens the deploy page, with the steps and logs.
+
+Pull requests and forks never deploy. Only a push to the default branch does.
+
+## A minimal example
+
+This is the whole configuration for a containerised web service:
+
+```yaml title=".homelab.yml"
+template: docker
+target: mini
+env: infisical:/api-service/prod
+health: http://localhost:3000/health
+ports: ["3000:3000"]
+```
+
+On merge, the device named `mini` builds the repo's `Dockerfile`, fetches secrets from Infisical, starts the container with Docker Compose, and waits for `/health` to return 2xx. If the health check fails, the device puts the previous version back.
+
+## The parts
+
+| Part | What it does |
+| --- | --- |
+| **Control plane** | A Next.js web app and API. It receives GitHub webhooks, keeps the deploy queue and history, and posts check runs. It also serves this documentation. |
+| **GitHub App** | Each control plane runs its own App. Installing it on an account or organization is how repos and devices are grouped. |
+| **Agent** | The `hl` binary running `hl agent run` on each device. It pulls jobs over HTTPS. Devices need no inbound ports. |
+| **Templates** | The fixed set of deploy recipes the agent knows: `docker` now, `native` in milestone 2. A repo picks one; it can't add its own steps. |
+| **Infisical** | Where secrets live. Each device has its own machine identity and fetches secrets at deploy time. The control plane never sees them. |
+| **`hl` CLI** | The same binary, used from your laptop: log in, check status, read logs, redeploy, roll back. Every command takes `--json`. |
+
+## Vocabulary
+
+- **Installation:** a GitHub account or organization where your GitHub App is installed. Devices belong to one installation, and a repo's deploys only go to devices in the same installation.
+- **Device:** a machine running the agent. It has a name (for example `mini`) and labels (for example `macos`, `arm64`).
+- **Target:** the `target` field in `.homelab.yml`, a device name or a label. A matching device runs the deploy.
+- **Deploy:** one attempt to put one commit on one device. Deploys are numbered (`#42`) and have a status: `queued`, `running`, `succeeded`, `failed`, `rolled_back` or `cancelled`.
+- **Template:** a fixed sequence of steps the agent runs, such as `docker`. See [How templates work](/docs/templates).
+- **Service:** a repo with a valid `.homelab.yml`. The web app and `hl status` list services with their latest deploy.
+
+## What it is not
+
+homelab-ci does one thing: deploy the default branch to your devices. It has no build matrix, no pull request previews, no multi-step pipelines and no plugin system. Run tests in your existing CI (for example GitHub Actions) and let homelab-ci deploy what lands on `main`.
+
+## Next steps
+
+- [Getting started](/docs/getting-started) walks through a first deploy, end to end.
+- [`.homelab.yml` reference](/docs/homelab-yml) lists every field.
+- [The docker template](/docs/templates/docker) explains exactly what happens on the device.

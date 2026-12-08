@@ -1,0 +1,11 @@
+# Private, per-operator deployment notes (hostnames, ports, tailnet details).
+# Never committed: this repo is public.
+/local/
+
+# Production env for deploy/compose.yml (deploy/.env.example is tracked).
+/deploy/.env
+
+.DS_Store
+
+# Agent worktrees
+/.claude/worktrees/

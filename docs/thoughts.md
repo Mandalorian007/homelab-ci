@@ -1,0 +1,120 @@
+# Thoughts: the design
+
+This is the working design, taken from the pitch doc ("Homelab CI/CD: pitch", December 2026). It isn't final: the open decisions are at the bottom.
+
+## The pitch
+
+Cloud projects deploy on merge, but local services are deployed by hand. A typical homelab has a mix of launchd or systemd services and a few compose projects on one box, and more devices tend to arrive. homelab-ci closes the gap: **merge to main, and the right box at home deploys it.**
+
+Hand-deployed services also tend to leave a mess behind:
+- `:latest` images that are months stale
+- no backups of data volumes
+- secrets passed as command-line flags, where `ps` can see them
+
+## Architecture
+
+- **Control plane = a GitHub App.** It receives `push` webhooks for `main` and posts commit and deployment statuses back. It holds the device and agent registry, the job queue and history, and the templates.
+- **Agents pull work.** Each device runs one small agent that calls out to the control plane, takes jobs addressed to its device name or labels, streams logs, and reports results. Nothing listens on inbound ports.
+- **Secrets come from Infisical.** Each device has its own machine identity. The agent fetches the path named in the repo's `env` at deploy time.
+- **Images go through ghcr**, tagged by commit SHA.
+
+## Templates
+
+The control plane owns the templates. A repo can only choose one and fill in its blanks, so a repo can never define the commands that run on a box.
+
+### `docker`
+
+The default for anything that doesn't need the host.
+
+1. Build the image on a build-capable agent (arm64), tag it with the commit SHA, and push it to ghcr.
+2. On the target, pull the image and write a `.env` from Infisical.
+3. Run `docker compose up -d` with the new tag.
+4. Health check. If it fails, put the previous tag back and mark the commit red.
+
+### `native`
+
+For services that need tmux, Bluetooth, Keychain or host tools.
+
+1. `git fetch` and check out the commit into a fresh release directory.
+2. Run the repo's `deploy.sh` with the Infisical envs injected.
+3. Health check, then swap the `current` symlink and restart the launchd or systemd unit.
+4. If anything fails, the old release keeps running and the commit goes red.
+
+### The `deploy.sh` contract (native only)
+
+This follows the common release-script pattern: build, smoke-test, swap a `current` symlink, and roll back. A `deploy.sh` must:
+- build and smoke-test inside the release directory
+- exit non-zero on failure
+- never touch the running version until it passes
+- print the version it deployed
+
+### Later: `static`
+
+Build, then serve the files behind Caddy or Tailscale serve. This is the likely third template, but not for v1.
+
+## Repo config and secrets
+
+Each repo opts in with a `.homelab.yml` at its root. Repos without one are ignored.
+
+```yaml
+template: docker            # docker | native
+target: mini                # a device name, or a label like "linux"
+env: infisical:/my-bot/prod
+health: http://localhost:3000/health
+ports: ["3000:3000"]        # docker only
+volumes: ["data:/app/data"] # docker only
+```
+
+**Infisical is the only place secrets live.** The agent fetches the `env` path with its device-scoped machine identity. It then hands the values to the compose `.env` or to `deploy.sh`'s environment. Secret values never reach GitHub, the control plane database or the job logs, and the agent masks them in its output. Services read their tokens from the environment instead of taking them as flags.
+
+To rotate a secret, change it in Infisical and redeploy. No commit is needed.
+
+## Safety model
+
+Public and private repos share one system safely because of three rules:
+
+- **Only pushes to main deploy.** Pull requests and forks never trigger a job. This is the same trust boundary as Vercel.
+- **Templates are fixed.** A repo picks `docker` or `native` and fills in values. It can't add steps. The `native` template does run the repo's own `deploy.sh`, so only repos you control get the native template.
+- **Agents pull work.** Agents have no inbound ports. One Infisical identity per device limits the damage if a box is compromised.
+
+This is the reason not to use GitHub Actions self-hosted runners: a runner attached to a public repo can be reached by fork PR workflows.
+
+## v1 scope
+
+**In:**
+- a GitHub App: push webhook in, commit status out
+- a job queue with history
+- an agent for macOS and Linux
+- the `docker` and `native` templates
+- Infisical injection
+- health check and rollback
+- a CLI: `hl status`, `hl logs`, `hl redeploy`, `hl rollback`, `hl agent enroll`, each with `--json`
+- in-product docs at `/docs`, with a full reference for templates and `.homelab.yml`
+- a small web app (Next.js + shadcn/ui): sign in with GitHub, services, deploy and log pages, devices and enrollment. See [ux.md](ux.md).
+
+**Out:** PR preview environments, multi-step pipelines, metrics or monitoring dashboards, auto-scaling, and multi-replica deploys. The web app stays limited to the pages in ux.md. Home-built platforms like this tend to stall on scope, so v1 stays this narrow.
+
+**Hidden work:**
+- rollback when a migration has already run
+- agent self-update and reconnect
+- one heavy build at a time per box
+- keeping secrets out of logs
+
+**Later (post-v1): optional backups.** A repo can opt in with a `backup` block in `.homelab.yml`. The block names the volumes or a dump command (for example `pg_dump`), plus a destination off the box. The agent takes a snapshot before each deploy and on a nightly schedule. Backups are off by default, since most services can be rebuilt. They're meant for the few services with local data worth keeping.
+
+## Milestones
+
+1. **Walking skeleton:** GitHub App, queue, one agent on a single device, and the `docker` template. Ship one real service (a Discord bot) end to end, with a green check run. The web app at this stage is the shell, sign-in and the deploy/log page.
+2. **Native:** the `native` template and the `deploy.sh` contract. Move the first host-bound services (tmux, Bluetooth, Keychain).
+3. **Hardening:** rollback, Infisical masking, agent reconnect and self-update, the `hl` CLI.
+4. **Second device:** a Linux box joins by label, and the remaining Docker-easy services move over.
+
+## Open decisions
+
+- [ ] **Who runs it:** a self-hostable public repo only (each person runs their own control plane), or also a hosted instance that others install. A hosted instance needs tenant isolation from day one.
+- [ ] **Auth library:** Better Auth or Auth.js with the GitHub App's OAuth (self-hostable, with Clerk-like UI built in shadcn) vs Clerk itself (hosted dependency). Recommended: Better Auth.
+- [x] **Where the control plane runs:** self-hosted on a home box. Tailscale is the documented option: a dedicated sidecar node keeps the UI tailnet-only and funnels only the webhook path. See owner-review.md. The alternative is a cloud host such as Fly or Railway (always reachable, but another dependency).
+- [ ] **Templates:** fixed only (recommended) or repo-defined.
+- [ ] **Agent language:** a Go single binary (easy to cross-compile and self-update) or Bun/TypeScript (matches the Next.js control plane).
+- [ ] **Host-bound services** (for example an agent gateway that drives host tools): stay native, or move to Docker and give up host tools.
+- [ ] **Name:** a working name for the app and CLI. `hl` is a placeholder, and it collides with an existing project, [felipecsl/hl](https://github.com/felipecsl/hl).
