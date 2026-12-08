@@ -9,6 +9,8 @@ const STEP_LABEL: Record<string, string> = {
   env: "Secrets",
   up: "Start",
   health: "Health check",
+  deploy: "Deploy script",
+  rollback: "Roll back",
 }
 
 /** Deploy steps: vertical on mobile, a horizontal track from `sm` up. */

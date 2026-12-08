@@ -21,9 +21,6 @@ export const ErrorSchema = z
 
 export const DeployStatusSchema = z.enum(DEPLOY_STATUSES).openapi("DeployStatus");
 export const StepStatusSchema = z.enum(STEP_STATUSES).openapi("StepStatus");
-// Docker-only in the API for milestone 1: the parser rejects `native` (with its
-// own "coming in milestone 2" message), so no stored config or deploy can carry
-// it. native joins DEPLOYABLE_TEMPLATES, and so this enum, in M2.
 export const TemplateSchema = z.enum(DEPLOYABLE_TEMPLATES).openapi("Template");
 export const TriggerSchema = z.enum(["push", "redeploy", "rollback"]).openapi("DeployTrigger");
 export const LogStreamSchema = z.enum(["stdout", "stderr", "system"]).openapi("LogStream");
@@ -41,9 +38,20 @@ export const HomelabConfigSchema = z
     template: TemplateSchema,
     target: z.string().openapi({ example: "mini" }),
     env: EnvSourceSchema.optional(),
-    health: z.string().optional().openapi({ example: "http://localhost:3000/health" }),
+    health: z.string().optional().openapi({
+      example: "http://localhost:3000/health",
+      description: "An http(s) URL, or (native only) a shell command run in the checkout.",
+    }),
     ports: z.array(z.string()).optional().openapi({ example: ["3000:3000"] }),
     volumes: z.array(z.string()).optional().openapi({ example: ["data:/app/data"] }),
+    deploy: z.string().optional().openapi({
+      example: "scripts/release.sh",
+      description: "native only: the deploy command, a repo-relative script path plus plain arguments. Omitted means deploy.sh.",
+    }),
+    rollback: z.string().optional().openapi({
+      example: "scripts/release.sh rollback",
+      description: "native only: the rollback command, run after a failed deploy or health check. Omitted means none.",
+    }),
   })
   .openapi("HomelabConfig", { description: "A parsed and validated `.homelab.yml`." });
 

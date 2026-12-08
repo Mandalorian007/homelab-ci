@@ -69,8 +69,7 @@ export const docsNav: DocSection[] = [
         slug: "templates/native",
         title: "native",
         description:
-          "Run a repo's deploy.sh into a fresh release directory. Planned for milestone 2.",
-        badge: "M2",
+          "Run a repo's own deploy script on the host, for services that need it.",
       },
     ],
   },

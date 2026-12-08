@@ -382,6 +382,24 @@ The client secret is never printed.
 
 See [Secrets with Infisical](/docs/secrets).
 
+### hl agent native
+
+Manage which repos may run [native](/docs/templates/native) deploys on this device. The list is stored in this device's config file; the control plane can't change it.
+
+```bash
+hl agent native list
+hl agent native allow acme/host-tool acme-tools/*
+hl agent native remove acme/host-tool
+```
+
+Entries are `owner/repo` or `owner/*`. Each command prints the resulting list:
+
+```json title="hl agent native list --json"
+{ "allow": ["acme/host-tool", "acme-tools/*"], "path": "" }
+```
+
+`path` is `agent.native.path`, empty when the login shell's `PATH` is used. Removing an entry that isn't on the list fails with the error code `not_found`.
+
 ### hl agent run
 
 Run the agent in the foreground.

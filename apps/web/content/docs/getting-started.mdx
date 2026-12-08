@@ -187,6 +187,6 @@ hl logs 1 -f
 | Symptom | Check |
 | --- | --- |
 | No check run on the commit | The commit is on the repo's default branch; `.homelab.yml` is at the repo root in that commit; the App is installed on the repo; recent deliveries on the App's **Advanced** settings page succeeded. |
-| Check run failed straight away | `.homelab.yml` is invalid. The check run's summary says which field. In milestone 1, `template: native` is rejected. |
+| Check run failed straight away | `.homelab.yml` is invalid. The check run's summary says which field. |
 | Check run stays queued | No online device in the same installation matches `target`. Run `hl devices` and confirm the name or label, and that the agent is running. |
 | Deploy failed or rolled back | Open the deploy page or run `hl logs <id>`. See [Troubleshooting the docker template](/docs/templates/docker#troubleshooting). |

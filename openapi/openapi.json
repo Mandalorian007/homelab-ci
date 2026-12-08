@@ -227,7 +227,8 @@
       "Template": {
         "type": "string",
         "enum": [
-          "docker"
+          "docker",
+          "native"
         ]
       },
       "HomelabConfig": {
@@ -245,7 +246,8 @@
           },
           "health": {
             "type": "string",
-            "example": "http://localhost:3000/health"
+            "example": "http://localhost:3000/health",
+            "description": "An http(s) URL, or (native only) a shell command run in the checkout."
           },
           "ports": {
             "type": "array",
@@ -264,6 +266,16 @@
             "example": [
               "data:/app/data"
             ]
+          },
+          "deploy": {
+            "type": "string",
+            "example": "scripts/release.sh",
+            "description": "native only: the deploy command, a repo-relative script path plus plain arguments. Omitted means deploy.sh."
+          },
+          "rollback": {
+            "type": "string",
+            "example": "scripts/release.sh rollback",
+            "description": "native only: the rollback command, run after a failed deploy or health check. Omitted means none."
           }
         },
         "required": [

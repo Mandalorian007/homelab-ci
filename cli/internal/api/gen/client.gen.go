@@ -198,12 +198,15 @@ func (e StepStatus) Valid() bool {
 // Defines values for Template.
 const (
 	Docker Template = "docker"
+	Native Template = "native"
 )
 
 // Valid indicates whether the value is a known member of the Template enum.
 func (e Template) Valid() bool {
 	switch e {
 	case Docker:
+		return true
+	case Native:
 		return true
 	default:
 		return false
@@ -412,13 +415,21 @@ type HeartbeatResponse struct {
 
 // HomelabConfig A parsed and validated `.homelab.yml`.
 type HomelabConfig struct {
+	// Deploy native only: the deploy command, a repo-relative script path plus plain arguments. Omitted means deploy.sh.
+	Deploy *string `json:"deploy,omitempty"`
+
 	// Env The parsed `env` field: where the device fetches secrets.
-	Env      *EnvSource `json:"env,omitempty"`
-	Health   *string    `json:"health,omitempty"`
-	Ports    []string   `json:"ports,omitempty"`
-	Target   string     `json:"target"`
-	Template Template   `json:"template"`
-	Volumes  []string   `json:"volumes,omitempty"`
+	Env *EnvSource `json:"env,omitempty"`
+
+	// Health An http(s) URL, or (native only) a shell command run in the checkout.
+	Health *string  `json:"health,omitempty"`
+	Ports  []string `json:"ports,omitempty"`
+
+	// Rollback native only: the rollback command, run after a failed deploy or health check. Omitted means none.
+	Rollback *string  `json:"rollback,omitempty"`
+	Target   string   `json:"target"`
+	Template Template `json:"template"`
+	Volumes  []string `json:"volumes,omitempty"`
 }
 
 // Installation defines model for Installation.

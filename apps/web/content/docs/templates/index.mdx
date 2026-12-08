@@ -3,7 +3,7 @@ A template is a fixed deploy recipe built into the agent. A repo chooses one in 
 | Template | Status | Use it for |
 | --- | --- | --- |
 | [`docker`](/docs/templates/docker) | Available | Anything that runs in a container. This is the default choice. |
-| [`native`](/docs/templates/native) | Coming in milestone 2 | Services that need the host: tmux, Bluetooth, the macOS Keychain, or host CLIs. |
+| [`native`](/docs/templates/native) | Available | Services that need the host: tmux, Bluetooth, the macOS Keychain, or host CLIs. |
 
 ## How a template runs
 
@@ -15,7 +15,13 @@ For the `docker` template the steps are:
 clone  →  build  →  env  →  up  →  health
 ```
 
-The template also owns what happens on failure. For `docker`: a failure before `up` leaves the running version alone; a failure from `up` onward puts the previous version back. See [rollback](/docs/templates/docker#rollback) for the exact rules.
+For the `native` template they are:
+
+```text
+clone  →  env  →  deploy  →  health
+```
+
+The template also owns what happens on failure. For `docker`: a failure before `up` leaves the running version alone; a failure from `up` onward puts the previous version back. See [rollback](/docs/templates/docker#rollback) for the exact rules. For `native`, a failed deploy script or health check runs the repo's `rollback` command, if it has one. See [native rollback](/docs/templates/native#rollback).
 
 ## Why repos can't define steps
 
@@ -29,7 +35,7 @@ This matters because one control plane often serves a mix of public and private 
 
 Your code still runs, of course. The `docker` template builds your `Dockerfile` and runs your image. The difference is that it runs inside a container, with the ports, volumes and secrets the config asks for, through steps you can read here.
 
-The `native` template, when it ships, is the exception: it runs the repo's own `deploy.sh` on the host. That's why each device keeps its own allowlist of repos that may use it. See [the native allowlist](/docs/devices#the-native-allowlist).
+The `native` template is the exception: it runs the repo's own deploy script on the host. That's why each device keeps its own allowlist of repos that may use it. See [the native allowlist](/docs/devices#the-native-allowlist).
 
 <Callout title="Need something a template doesn't do?">
 Run it in your existing CI before merge (tests, linting, image scans), or inside your `Dockerfile`. homelab-ci's job starts after the merge.
@@ -45,9 +51,8 @@ Start with `docker`. Move to `native` only when the service needs something a co
 | Needs tmux, Bluetooth, the macOS Keychain, or a host CLI | | ✓ |
 | Has an HTTP health endpoint | ✓ | ✓ |
 | Has no HTTP endpoint (a bot, a worker) | ✓ (uses "still running") | ✓ |
-| Keeps data on disk | ✓ with `volumes` | ✓ in a directory outside the release |
+| Keeps data on disk | ✓ with `volumes` | ✓ in a directory the script manages |
 | Repo is public or not fully trusted | ✓ | Only if the device allowlists it |
-| Available now | ✓ | Milestone 2 |
 
 Some examples:
 
@@ -63,8 +68,10 @@ Some examples:
 | `template` | ✓ | ✓ |
 | `target` | ✓ | ✓ |
 | `env` | ✓ | ✓ |
-| `health` | ✓ | ✓ |
+| `health` | ✓ (URL) | ✓ (URL or command) |
 | `ports` | ✓ | |
 | `volumes` | ✓ | |
+| `deploy` | | ✓ |
+| `rollback` | | ✓ |
 
 The [`.homelab.yml` reference](/docs/homelab-yml) has the type, default and examples for each field.

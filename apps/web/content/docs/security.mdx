@@ -6,7 +6,7 @@ homelab-ci deploys code onto machines in your home, often from a mix of public a
 - **Devices pull work.** No inbound ports are opened on any device.
 - **Repos choose a template; they can't define commands.** The template's steps are built into the agent.
 - **The control plane never sees secret values.** Each device fetches its own secrets from Infisical.
-- **Each device decides what may run natively** (milestone 2). The control plane can't override that.
+- **Each device decides what may run natively.** The control plane can't override that.
 
 ## What runs, and when
 
@@ -91,9 +91,9 @@ What the control plane does store: users and their GitHub tokens (for permission
 - **Containers are your isolation boundary** for `docker` services. Don't add `privileged` settings or mount the Docker socket; the `docker` template doesn't offer them.
 - **Files with secrets** (`config.json`, each `.env`) are written with mode `0600`. Anyone who is root on the device, or the agent's user, can read them.
 
-### The native allowlist (milestone 2)
+### The native allowlist
 
-The `native` template will run a repo's own `deploy.sh` on the host, with no container. Each device keeps a local allowlist of the repos or owners that may do that. The control plane can't change the list. Installing the GitHub App on a repo never gives it shell access to someone else's device. See [the native allowlist](/docs/devices#the-native-allowlist).
+The `native` template runs a repo's own deploy script on the host, as the agent's user, with no container. Each device keeps a local allowlist of the repos or owners that may do that. The control plane can't change the list. Installing the GitHub App on a repo never gives it shell access to someone else's device. See [the native allowlist](/docs/devices#the-native-allowlist).
 
 ## Running a shared control plane
 

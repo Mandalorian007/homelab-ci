@@ -124,8 +124,21 @@ async function ServiceDetail({ params }: Pick<PageProps<"/services/[owner]/[repo
               { label: "Secrets", value: config.env ? <span className="font-mono">infisical:{config.env.path === "/" ? "" : config.env.path}/{config.env.environment}</span> : <Muted>None</Muted> },
               {
                 label: "Health check",
-                value: config.health ? <span className="font-mono">{config.health}</span> : <Muted>Container still running after 20s</Muted>,
+                value: config.health ? (
+                  <span className="font-mono">{config.health}</span>
+                ) : (
+                  <Muted>{config.template === "native" ? "None" : "Container still running after 20s"}</Muted>
+                ),
               },
+              ...(config.template === "native"
+                ? [
+                    { label: "Deploy command", value: <span className="font-mono">{config.deploy ?? "deploy.sh"}</span> },
+                    {
+                      label: "Rollback command",
+                      value: config.rollback ? <span className="font-mono">{config.rollback}</span> : <Muted>None</Muted>,
+                    },
+                  ]
+                : []),
               ...(config.ports?.length
                 ? [{ label: "Ports", value: <span className="font-mono">{config.ports.join(", ")}</span> }]
                 : []),

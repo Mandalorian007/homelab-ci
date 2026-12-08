@@ -44,7 +44,7 @@ On merge, the device named `mini` builds the repo's `Dockerfile`, fetches secret
 | **Control plane** | A Next.js web app and API. It receives GitHub webhooks, keeps the deploy queue and history, and posts check runs. It also serves this documentation. |
 | **GitHub App** | Each control plane runs its own App. Installing it on an account or organization is how repos and devices are grouped. |
 | **Agent** | The `hl` binary running `hl agent run` on each device. It pulls jobs over HTTPS. Devices need no inbound ports. |
-| **Templates** | The fixed set of deploy recipes the agent knows: `docker` now, `native` in milestone 2. A repo picks one; it can't add its own steps. |
+| **Templates** | The fixed set of deploy recipes the agent knows: `docker` and `native`. A repo picks one; it can't add its own steps. |
 | **Infisical** | Where secrets live. Each device has its own machine identity and fetches secrets at deploy time. The control plane never sees them. |
 | **`hl` CLI** | The same binary, used from your laptop: log in, check status, read logs, redeploy, roll back. Every command takes `--json`. |
 

@@ -142,6 +142,10 @@ It's created by `hl login` and filled in by `hl agent enroll` and `hl agent infi
       "clientId": "<client-id>",
       "clientSecret": "<client-secret>",
       "projectId": "<project-id>"
+    },
+    "native": {
+      "allow": ["acme/host-tool", "acme-tools/*"],
+      "path": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     }
   }
 }
@@ -157,8 +161,10 @@ It's created by `hl login` and filled in by `hl agent enroll` and `hl agent infi
 | `agent.installationId` | `hl agent enroll` | The installation the device belongs to. |
 | `agent.agentToken` | `hl agent enroll` | The token the agent uses for heartbeats, claims and logs. |
 | `agent.infisical` | `hl agent infisical login` | The device's Infisical Universal Auth credentials, and an optional default project (`projectId`), used when no project is named after the repo. |
+| `agent.native.allow` | `hl agent native allow` / `remove` | The repos (`owner/repo`) or owners (`owner/*`) that may run [native](/docs/templates/native) deploys on this device. Empty or missing means none. |
+| `agent.native.path` | by hand | Optional. The `PATH` native deploy scripts run with. When unset, the agent uses your login shell's `PATH`. See [PATH](/docs/templates/native#path). |
 
-Change it through the commands above rather than by hand; `agent.labels` is the one key you edit directly. The agent reads it when it starts, so restart the agent after a change.
+Change it through the commands above rather than by hand; `agent.labels` and `agent.native.path` are the keys you edit directly. The agent reads it when it starts, so restart the agent after a change. The exception is `agent.native`, which is read again at the start of every native deploy.
 
 <Callout type="warning" title="Treat this file as a password">
 It holds tokens that let anyone act as this device and as you. Don't copy it between devices, commit it, or back it up somewhere shared.
@@ -280,16 +286,21 @@ After revoking:
 
 ## The native allowlist
 
-<Callout title="Coming in milestone 2">
-The [`native` template](/docs/templates/native) and its allowlist ship in milestone 2. This section describes the planned design.
-</Callout>
+The [`native` template](/docs/templates/native) runs a repo's own deploy script directly on the host, as the agent's user. So each device keeps a **local** list of the repos or GitHub owners that may run `native` on it.
 
-`native` runs a repo's own `deploy.sh` directly on the host, so each device keeps a **local** list of the repos or GitHub owners that may run `native` on it.
+```bash
+hl agent native allow acme/host-tool   # one repo
+hl agent native allow acme/*           # every repo of an owner
+hl agent native list                   # add --json for scripts
+hl agent native remove acme/host-tool
+```
 
-- The list lives on the device, in the agent's configuration. The control plane can't change it.
+- The list lives on the device, as `agent.native.allow` in the [config file](#the-agent-config-file). The control plane never sends or changes it.
+- Entries are `owner/repo` or `owner/*`, matched without regard to case. There is no `*/*`.
+- Changes apply to the next native deploy; no restart needed.
 - A `native` deploy for a repo that isn't on the list fails on the device without running anything.
 - `docker` deploys don't use the list.
 
 This is what keeps a shared or public control plane safe: installing the GitHub App on a repo never gives that repo shell access to someone else's device. Only the device's owner can grant it.
 
-The exact format and commands will be documented when the template ships.
+Allowing a repo means trusting everyone who can push to its default branch to run commands as your user on this device. Only allow repos you control.

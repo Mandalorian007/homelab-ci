@@ -85,12 +85,10 @@ const (
 	StreamSystem = gen.System
 )
 
-// Templates (Template). The API enum is docker-only in milestone 1.
-// TemplateNative is not in the spec yet (it arrives in M2); the agent keeps
-// it so a stray native job hits the placeholder executor and fails clearly.
+// Templates (Template).
 const (
-	TemplateDocker          = gen.Docker
-	TemplateNative Template = "native"
+	TemplateDocker = gen.Docker
+	TemplateNative = gen.Native
 )
 
 // Service states (ServiceState).

@@ -46,7 +46,11 @@ When `.homelab.yml` is invalid, nothing is deployed. The control plane creates a
 
 | Error | Cause and fix |
 | --- | --- |
-| `template` is not `docker` | The value is misspelled, or it is `native`, which is planned for milestone 2 and rejected until then. |
+| `template` is not `docker` or `native` | The value is misspelled. |
+| only the docker template uses `ports` (or `volumes`) | `ports` and `volumes` are docker-only. A `native` service binds its own ports. |
+| only the native template uses `deploy` (or `rollback`) | Those keys are for `native`. |
+| `deploy` must be a script path inside the repo | The script path can't start with `/` or `-` or contain `..`, and arguments can't contain shell characters. Put logic in the script. |
+| a health command is native only | For `docker`, `health` must be an `http://` or `https://` URL. |
 | `target` is missing | Every config needs a target. Use a device name (see `hl devices`) or a label. |
 | `env` doesn't start with `infisical:` | Infisical is the only supported secrets source. Use `infisical:/path/environment`. |
 | `ports` or `volumes` is not a list | Write a YAML list, even for one entry: `ports: ["3000:3000"]`. |
