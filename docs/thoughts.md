@@ -132,4 +132,4 @@ This is the reason not to use GitHub Actions self-hosted runners: a runner attac
 - [ ] **Templates:** fixed only (recommended) or repo-defined.
 - [ ] **Agent language:** a Go single binary (easy to cross-compile and self-update) or Bun/TypeScript (matches the Next.js control plane).
 - [ ] **Host-bound services** (for example an agent gateway that drives host tools): stay native, or move to Docker and give up host tools.
-- [ ] **Name:** a working name for the app and CLI. `hl` is a placeholder, and it collides with an existing project, [felipecsl/hl](https://github.com/felipecsl/hl).
+- [ ] **Name:** a working name for the app. The CLI stays `hl` (decided 2026-12-08): it shares the name with a small project, [felipecsl/hl](https://github.com/felipecsl/hl), and the owner accepts that.
